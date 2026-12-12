@@ -7,7 +7,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.0.0-f28ba6?style=flat-square" alt="Version v1.0.0" />
+    <img src="https://img.shields.io/badge/Version-v1.0.1-f28ba6?style=flat-square" alt="Version v1.0.1" />
     <img src="https://img.shields.io/badge/Tauri-v2%20%2B%20Rust-c98660?style=flat-square&logo=tauri&logoColor=fff" alt="Tauri v2 + Rust" />
     <img src="https://img.shields.io/badge/Frontend-TypeScript%20%2B%20Canvas%202D-583a2e?style=flat-square&logo=typescript&logoColor=fff" alt="TypeScript + Canvas 2D" />
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11%20%7C%20Ubuntu%20Xorg%20%7C%20Web%20%E9%A2%84%E8%A7%88-818cf8?style=flat-square" alt="Platform macOS, Windows, Ubuntu Xorg & Web" />
@@ -268,8 +268,9 @@
 在「设置 → 远程陪伴」开启功能，填写中继服务器地址。一方生成配对码并分享给伙伴，双方使用同一个地址和配对码，再点击「保存联机设置」。未开启时可以直接使用原有桌宠功能。伙伴离线时，本地桌宠仍可操作。
 
 - 「联机时显示」可以选择显示双方、只显示自己或只显示对方，选择后立即应用。显示双方时，可以用「角色间距」把两只桌宠拉近或拉远。只显示对方时，右键伙伴也能打开设置。键鼠方向和键盘布局会应用到当前设备上的两个角色。
-- 拖动伙伴的头顶或脸颊可以隔空揉头、捏脸。伙伴会实时看到拖动的方向和幅度，松手后角色回弹。右键伙伴可以投喂、邀请伸懒腰或切换免打扰。
+- 拖动伙伴的头顶或脸颊可以隔空揉头、捏脸。伙伴会实时看到拖动的方向和幅度，松手后角色回弹。右键伙伴可以投喂、邀请伸懒腰或切换免打扰。发出休息邀请后，本机的伙伴桌宠也会伸懒腰。新版中继和客户端会同步对方实际的休息状态，旧版本使用一次本地预览。
 - 双击伙伴可以发送最多 20 个字的短句。免打扰会静默新的远程动作与短句，同时保留状态同步。
+- 等待伙伴加入、伙伴上线和重连时会短暂提示。右键伙伴可查看连接状态、当前活动和免打扰状态。
 - 联机只发送粗略活动状态、主动互动与短句。手势只同步桌宠画布内的相对位移，不发送屏幕坐标。配对码保存在本机配置中，只分享给想配对的人。
 
 自建中继使用 Node.js 24。在仓库根目录安装依赖后执行 `npm run relay`，默认地址为 `ws://127.0.0.1:8787/ws`，仅用于本机联调。跨设备使用时，在中继前配置支持 WebSocket Upgrade 的 HTTPS 反向代理，双方填写代理提供的 `wss://…/ws` 地址。反代与中继位于同一台机器时可保持默认绑定地址。需要按真实客户端地址限流时，仅在中继只能通过可信反代访问、且反代覆盖 `X-Real-IP` 的情况下设置 `TRUST_PROXY=1`。

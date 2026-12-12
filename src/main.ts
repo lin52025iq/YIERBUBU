@@ -1,4 +1,7 @@
 import './style.css';
+import { createSleepPropResources } from './appearance';
+import { characterIdFor, type CharacterAppearance, type CharacterSelection } from './characters';
+import { layoutSlots } from './scene/slots';
 import {
   defaultKeyboardLayout, isKeyboardLayout, isMainTypingKey, keyAtPoint, keyForCode, keyHand, keyPoint, keyPosition,
   type KeyboardLayout, type KeyPlacement,
@@ -7,28 +10,23 @@ import {
   addMouseClickEffect, drawMouseClickEffects, emptyMouseButtonDepths, mouseGripPoint, mouseHomeFor,
   type MouseButton, type MouseClickEffect, type MousePosition,
 } from './mouse';
-import { drawBearScene, drawSceneChair, scene, type Character, type HeadHitArea, type HeadRubMotion, type PawMotion } from './bearScene';
+import { drawBearScene, drawSceneChair, scene, setLocalCharacterAppearance, type Character, type HeadHitArea, type HeadRubMotion, type PawMotion } from './bearScene';
 import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from './fishing';
-import { fishingChairMotion, fishingEnterMs, fishingHandoff } from './fishingChairMotion';
-import { smoothStep } from './drawUtils';
+import { fishingChairMotion, fishingEnterMs, fishingHandoff } from '../plugins/builtin/interactions/src/fishingChairMotion';
+import { smoothStep } from '@yierbubu/plugin-sdk/drawing';
 import {
-  bobaDurationMs, deepSleepIdleMs, deskIdleEnterMs, deskIdleExitPoseAt, deskIdleFrameMs, deskIdlePoseAt, idleDelayMs,
-  isLateNight, shortIdleCooldownMs, teaDurationMs, shortIdleMaxMs, shortIdleMinMs, shortIdleTriggerChance, type DeskIdlePose,
+  deepSleepIdleMs, deskIdleEnterMs, deskIdleExitPoseAt, deskIdleFrameMs, deskIdlePoseAt, idleDelayMs,
+  isLateNight, shortIdleCooldownMs, shortIdleMaxMs, shortIdleMinMs, shortIdleTriggerChance, type DeskIdlePose,
   type IdleKind,
-} from './idleActions';
+} from '../plugins/builtin/interactions/src/idleActions';
 import { characterSwitchMs, drawCharacterSwitch, switchSpritesReady } from './characterSwitch';
 import { drawEntrance, entranceMs } from './entrance';
 import { drawExit, exitMs, redrawWhenExitLoads, releaseExitBuffer } from './exit';
-import { drawStretchFrame } from './stretch';
-import { stretchChairMotion, stretchDurationMs } from './stretchMotion';
-import { whistleDurationMs } from './whistle';
-import { drawMakeupFrame } from './makeup';
-import { makeupDurationMs, makeupNextFrameIn } from './makeupMotion';
-import { nosePickDurationMs, nosePickNextFrameIn } from './nosePick';
-import { noodleDurationMs } from './noodle';
-import { drumstickDurationMs } from './drumstick';
-import { drawCheekRubFrame } from './cheekRub';
-import { cheekRubDurationMs, cheekRubExitDuration } from './cheekRubMotion';
+import { actionPresenter } from './pluginActionRenderer';
+import { idleDescriptions, isShortIdle, shortIdleActions, type ShortIdleKind } from '../plugins/builtin/interactions/src/behavior';
+import { cheekRubExitDuration } from '../plugins/builtin/interactions/src/cheekRubMotion';
+import { actionDuration, actionRenderer, actionStatus, builtinActionPack, chooseIdleAction, createActionImage, supportsAction } from './pluginActions';
+import { drawActionOverlay, sampleActionPose, sampleActionExit } from '../plugins/builtin/interactions/src/timeline';
 import { drawCheekPinchFrame, type CheekPinchMotion } from './cheekPinch';
 import {
   addCanvasKeyProjection, clearCanvasKeyProjections, clearDomKeyProjections, drawCanvasKeyProjections,
@@ -40,15 +38,10 @@ import {
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
 
-import { RemoteClient, remoteStatusLabel, type RemoteStatus } from './remote/client';
-import { drawRemoteScene, type RemoteGesture } from './remote/scene';
-import {
-  emptyRemoteSettings, gestureRadius, gestureTimeoutMs, isAction, preferredRemoteDisplay, remoteConfigured,
-  type Activity, type ActivitySnapshot, type RemoteDisplayMode,
-  type GesturePose, type RemoteAction, type RemoteSettings,
-} from './remote/protocol';
+import type { ActionDefinition, ActionPose, AppearanceSettings, AvatarActivity, InstalledAction, SceneHost, SlotDisplayMode } from '@yierbubu/plugin-sdk';
+import { pluginAvatar } from './pluginAvatar';
+import { registerScenePlugins } from './pluginScenes';
 
-const remoteMenuActions = { drink_boba: 'boba', eat_noodles: 'noodle', stretch: 'stretch' } as const;
 const contactProgress = 0.75;
 const minTapProgress = 0.94;
 const changeKeySeconds = 0.06;
@@ -140,68 +133,24 @@ type RestReminder =
   | { phase: 'closing'; rubbingElapsedMs: number; stretch: boolean }
   | { phase: 'stretching' };
 
-const shortIdleActions = {
-  tea: { durationMs: teaDurationMs, weight: 2 },
-  boba: { durationMs: bobaDurationMs, weight: 2 },
-  noodle: { durationMs: noodleDurationMs, weight: 0 },
-  drumstick: { durationMs: drumstickDurationMs, weight: 0 },
-  cheekRub: { durationMs: cheekRubDurationMs, weight: 2 },
-  stretch: { durationMs: stretchDurationMs, weight: 2 },
-  whistle: { durationMs: whistleDurationMs, weight: 1 },
-  makeup: {
-    durationMs: makeupDurationMs, weight: 2, nextFrameIn: makeupNextFrameIn,
-    ready: (character: Character) => character === '一二',
-  },
-  nosePick: {
-    durationMs: nosePickDurationMs, weight: 2, nextFrameIn: (elapsedMs: number) => nosePickNextFrameIn(elapsedMs, deskIdleFrameMs),
-    ready: (character: Character) => character === '布布',
-  },
-};
-type ShortIdleKind = keyof typeof shortIdleActions;
-const shortIdleKinds = Object.keys(shortIdleActions) as ShortIdleKind[];
-
-function isShortIdle(kind: string): kind is ShortIdleKind {
-  return Object.hasOwn(shortIdleActions, kind);
-}
-
-function pickShortIdle(character: Character): ShortIdleKind {
-  const available = shortIdleKinds.filter(kind => {
-    const action = shortIdleActions[kind];
-    return action.weight > 0 && (!('ready' in action) || action.ready(character));
-  });
-  let draw = Math.random() * available.reduce((total, kind) => total + shortIdleActions[kind].weight, 0);
-  for (const kind of available) {
-    draw -= shortIdleActions[kind].weight;
-    if (draw < 0) return kind;
-  }
-  return available[available.length - 1];
-}
-
 function randomShortIdleDelay(): number {
   return shortIdleMinMs + Math.random() * (shortIdleMaxMs - shortIdleMinMs);
 }
 
+type MotionKind = IdleKind | 'timeline';
+type SceneAction = ActionDefinition & { commandId?: string };
+type ActiveIdle = { kind: MotionKind; startedAt: number; manual?: boolean; action?: SceneAction };
 type IdleExit =
   | { kind: 'fishing'; at: number; elapsedMs: number }
-  | { kind: 'desk'; at: number; from: DeskIdlePose; manual?: boolean };
+  | { kind: 'desk'; at: number; from: DeskIdlePose; manual?: boolean }
+  | { kind: 'timeline'; at: number; pose: ActionPose; duration: number; manual?: boolean; action?: SceneAction; elapsed: number };
 
-const idleDescriptions: Record<IdleKind, string> = {
-  fishing: '正在摸鱼',
-  phone: '正在偷偷玩手机',
-  tea: '正在喝热茶',
-  boba: '正在喝珍珠奶茶',
-  noodle: '正在吃泡面',
-  drumstick: '正在吃鸡腿',
-  cheekRub: '正在揉脸',
-  stretch: '正在伸懒腰',
-  whistle: '正在吹口哨',
-  makeup: '正在补妆',
-  nosePick: '正在抠鼻屎',
-  sleep: '正在打瞌睡',
-};
+function idleEnterDuration(kind: MotionKind): number {
+  return kind === 'timeline' ? 0 : kind === 'fishing' ? fishingEnterMs : deskIdleEnterMs[kind];
+}
 
-function idleEnterDuration(kind: IdleKind): number {
-  return kind === 'fishing' ? fishingEnterMs : deskIdleEnterMs[kind];
+function idleStatus(idle: ActiveIdle) {
+  return idle.action ? actionStatus(idle.action) : idle.kind === 'timeline' ? '' : idleDescriptions[idle.kind];
 }
 
 const canvas = document.querySelector<HTMLCanvasElement>('#bear-scene');
@@ -284,15 +233,11 @@ async function startBearScene(
   const projectionLayer = document.querySelector<HTMLDivElement>('#key-projections')!;
   // The native button owns input and focus. The canvas also paints it for X11's native presentation.
   const restButton = document.querySelector<HTMLButtonElement>('#rest-reminder-acknowledge')!;
-  const remoteTools = document.querySelector<HTMLDivElement>('#remote-tools')!;
-  const remoteMenu = document.querySelector<HTMLDivElement>('#remote-menu')!;
-  const remoteCompose = document.querySelector<HTMLFormElement>('#remote-compose')!;
-  const remoteMessage = document.querySelector<HTMLInputElement>('#remote-message')!;
-  const remoteFeedback = document.querySelector<HTMLParagraphElement>('#remote-feedback')!;
-  let remoteSettings = emptyRemoteSettings;
-  let displayMode: RemoteDisplayMode = 'local';
-  const gapInSlots = () => (remoteSettings.characterGapPercent ?? 0) / 100;
-  const layoutWidthInSlots = () => displayMode === 'both' ? 2 + gapInSlots() : 1;
+  let displayMode: SlotDisplayMode = 'local';
+  let appearance: AppearanceSettings | undefined;
+  const sleepResources = tauri ? createSleepPropResources(tauri.core) : undefined;
+  let slots = layoutSlots(displayMode, 0);
+  const layoutWidthInSlots = () => slots.width;
   const slotWidth = () => canvas.width / layoutWidthInSlots();
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   positionRestReminderButton(restButton);
@@ -306,6 +251,7 @@ async function startBearScene(
   let passThroughHovered = false;
   let lastHoverCheckAt = -Infinity;
   let exitStartedAt: number | null = null;
+  let keepRemoteSessionOnOcclusion = false;
   let nativeFrameEnabled = true;
   let nativeFrameVisible = false;
   let nativeFrameTimer: number | undefined;
@@ -324,7 +270,15 @@ async function startBearScene(
     devicesFacePet: false,
     keyboardLayout: initialLayout,
   };
+  const native = tauri;
+  const actionImage = native ? createActionImage(id => native.core.invoke('get_action_image', { id }), render) : undefined;
+  let enabledActions: InstalledAction[] = builtinActionPack.items.map(action => ({
+    ...action, pluginId: 'yierbubu.interactions', commandId: `yierbubu.interactions/${action.id}`,
+    groupLabel: builtinActionPack.groups.find(group => group.id === action.category)?.label ?? action.category,
+  }));
   let character = syncCharacter();
+  let characterName: string = character;
+  let characterAppearance: CharacterAppearance | undefined;
 
   function applySceneOpacity(): void {
     const percentage = passThroughHovered && exitStartedAt === null
@@ -374,12 +328,32 @@ async function startBearScene(
     applySceneOpacity();
   }
 
+  const extensions = registerScenePlugins({
+    canvas, reducedMotion, workstation, avatar: pluginAvatar,
+    get displayMode() { return displayMode; },
+    get slots() { return slots; },
+    get character() { return character; },
+    // 角色身份在首帧发布，日常渲染在交接完成后才切换到新角色。
+    get publishedCharacter() { return characterSwitch?.to ?? character; },
+    actions: () => enabledActions,
+    snapshot: localSnapshot,
+    isHidden, isRemoteSessionActive, isExiting: () => exitStartedAt !== null,
+    canReceiveAction: canReceiveRemoteAction,
+    triggerInteraction: kind => isShortIdle(kind) && triggerInteraction(kind),
+    activeInteraction: () => activeIdle?.action?.id,
+    scheduleMotion, updateSceneLabel,
+    requestFrame: render,
+    clearOverlay: () => { if (frameBuffer) clearNativeRemoteOverlay(); },
+    scenePoint, hitTestHead, movedPastTap, startDragging: startPetDragging, setLayout: setSceneLayout,
+  });
+
   if (tauri) {
     const { core } = tauri;
     try {
       const settings = await core.invoke<PetSettings>('get_pet_settings');
+      keepRemoteSessionOnOcclusion = settings.macosInput !== undefined;
+      enabledActions = await core.invoke<InstalledAction[]>('list_plugin_actions').catch(() => []);
       inputEnabled = settings.inputEnabled;
-      remoteSettings = settings.remote ?? emptyRemoteSettings;
       if (settings.linuxInput !== undefined && settings.linuxInput !== 'wayland') {
         const buffer = document.createElement('canvas');
         const drawingContext = buffer.getContext('2d');
@@ -390,6 +364,16 @@ async function startBearScene(
         }
       }
       character = settings.preferences.character;
+      characterName = character;
+      const selection = await core.invoke<CharacterSelection>('get_character_selection').catch(error => {
+        console.error('读取角色失败', error);
+        return null;
+      });
+      if (selection) {
+        character = selection.active.renderer;
+        characterName = selection.active.name;
+        characterAppearance = selection.active.appearance;
+      }
       projectionEnabled = settings.preferences.keyProjection;
       restPreferences = settings.preferences.restReminder ?? defaultRestReminder;
       workstation.devicesFacePet = settings.preferences.devicesFacePet;
@@ -403,13 +387,9 @@ async function startBearScene(
       console.error('读取桌宠设置失败', error);
     }
     canvas.tabIndex = 0;
-    canvas.title = '按住头顶揉一揉，按住左脸颊捏一捏，拖动身体或键盘移动桌宠，右键打开桌宠菜单';
     canvas.addEventListener('contextmenu', (event) => {
       event.preventDefault();
-      if (isRemotePoint(event)) {
-        openRemoteMenu();
-        return;
-      }
+      if (extensions.contextMenu(event)) return;
       resetMouseButtons();
       clearMouseClickEffects(80);
       void core.invoke('open_pet_menu', { x: event.clientX, y: event.clientY }).catch((error: unknown) => {
@@ -426,11 +406,18 @@ async function startBearScene(
   }
 
   let selectedCharacter = character;
+  let selectedCharacterName = characterName;
+  let selectedCharacterAppearance = characterAppearance;
   let characterSwitch: { to: Character; startedAt: number } | null = null;
   let gazeKey: KeyPlacement | undefined;
   let windowVisible = true;
   function isHidden(): boolean {
     return document.hidden || !windowVisible;
+  }
+
+  function isRemoteSessionActive(): boolean {
+    // macOS 切换空间时 WebView 可能暂时不可见。暂停绘制，仍以原生窗口的显隐决定是否断开陪伴。
+    return windowVisible && exitStartedAt === null && (keepRemoteSessionOnOcclusion || !document.hidden);
   }
 
   let entranceStartedAt: number | null = isHidden() ? null : performance.now();
@@ -464,7 +451,7 @@ async function startBearScene(
   let sweat: { startedAt: number; lastPressAt: number } | null = null;
   let sweatIdleTimer: number | undefined;
   let lastActivityAt = performance.now();
-  let activeIdle: { kind: IdleKind; startedAt: number; manual?: boolean } | null = null;
+  let activeIdle: ActiveIdle | null = null;
   let idleExit: IdleExit | null = null;
   let pendingSleep = false;
   let lastLongIdle: LongIdleKind | null = null;
@@ -478,299 +465,47 @@ async function startBearScene(
   let restDueAt = Infinity;
   let restTimer: number | undefined;
 
-  let remotePeer: ActivitySnapshot | null = null;
-  let remoteStatus: RemoteStatus = 'off';
-  let remotePoseAt = performance.now();
-  let remoteHit: HeadHitArea | null = null;
-  let pendingRemoteDrag: { pointerId: number; start: MousePosition } | null = null;
-  let remoteTimer: number | undefined;
-  let remoteTimerAt = Infinity;
-  let remotePreview: (RemoteGesture & {
-    pointerId: number;
-    start: MousePosition;
-    delivery?: ReturnType<RemoteClient['startGesture']>;
-    releasedAt?: number;
-  }) | null = null;
-  let incomingTouch: (
-    | { mode: 'legacy'; action: RemoteGesture['action']; startedAt: number }
-    | { mode: 'live'; id: string; action: RemoteGesture['action']; pose: GesturePose; target: GesturePose;
-        updatedAt: number; drawnAt: number; releasedAt?: number }
-  ) | null = null;
-  let bubble: { text: string; until: number } | null = null;
-  const queuedBubbles: { text: string; duration: number }[] = [];
-  let notice: { text: string; until: number } | null = null;
-  let remoteClickSuppressedUntil = 0;
-
-  function localSnapshot(): ActivitySnapshot {
+  function localSnapshot(): ReturnType<SceneHost['snapshot']> {
     const now = performance.now();
     const typing = now - lastKeyPressAt < 650;
     const idle = activeIdle?.kind;
-    const activity: Activity = idle === 'sleep' ? 'sleeping'
+    const activity: AvatarActivity = idle === 'sleep' ? 'sleeping'
       : idle === 'fishing' || idle === 'phone' ? 'slacking'
       : typing ? 'typing' : mouseIdleTimer !== undefined ? 'mouse' : 'idle';
+    const resting = idle === 'stretch' || activeIdle?.action?.id === 'stretch'
+      || (idleExit?.kind === 'desk' && idleExit.from.kind === 'stretch')
+      || (idleExit?.kind === 'timeline' && idleExit.action?.id === 'stretch');
     return {
+      ...(resting ? { resting: true as const } : {}),
       activity, intensity: typing ? sweat ? 'high' : now - typingStartedAt > 450 ? 'medium' : 'low' : 'low',
-      characterId: character === '布布' ? 'bubu' : 'yier', dnd: remoteSettings.dnd,
     };
   }
 
-  function canReceiveRemoteAction(replacingFinishedGesture = false) {
+  function canReceiveRemoteAction() {
     // 已有的本地手势、提醒或主动点播优先。
     return !isHidden() && exitStartedAt === null && entranceStartedAt === null && !characterSwitch
-      && !restReminder && !isManualInteractionActive() && (!incomingTouch || replacingFinishedGesture) && !headRubGesture
+      && !restReminder && !isManualInteractionActive() && !headRubGesture
       && !cheekPinchGesture && !pendingKeyTap;
   }
 
-  const remoteClient = new RemoteClient({
-    getState: localSnapshot,
-    status(next) {
-      remoteStatus = next;
-      void tauri?.core.invoke('set_remote_status', { status: next }).catch(console.error);
-      invalidateRemote();
-    },
-    peer(next) {
-      if (remotePeer?.activity !== next?.activity || remotePeer?.characterId !== next?.characterId) {
-        remotePoseAt = performance.now();
-      }
-      remotePeer = next;
-      if (!next) {
-        resetRemotePresentation();
-        if (clearIncomingRemoteTouch()) scheduleMotion();
-      }
-      invalidateRemote();
-    },
-    action(action) {
-      if (!canReceiveRemoteAction()) return;
-      if (action === 'pat_head' || action === 'pinch_cheek') {
-        incomingTouch = { mode: 'legacy', action, startedAt: performance.now() };
-        updateSceneLabel();
-        invalidateRemote();
-      } else {
-        triggerInteraction(remoteMenuActions[action]);
-      }
-    },
-    gesture(frame) {
-      const now = performance.now();
-      if (frame.phase === 'start') {
-        // 已结束的长手势可能还在回弹，新手势可以接过这一帧。
-        const previous = incomingTouch;
-        const finished = previous?.mode === 'live'
-          && (previous.releasedAt !== undefined || now - previous.updatedAt >= gestureTimeoutMs);
-        if (!canReceiveRemoteAction(finished)) return;
-        const { x, y, amount } = frame;
-        incomingTouch = {
-          mode: 'live', id: frame.id, action: frame.action, pose: { x, y, amount }, target: { x, y, amount },
-          updatedAt: now, drawnAt: now,
-        };
-        updateSceneLabel();
-      } else {
-        if (incomingTouch?.mode !== 'live' || incomingTouch.id !== frame.id || incomingTouch.releasedAt !== undefined) return;
-        if (frame.phase === 'end') incomingTouch.releasedAt = now;
-        else {
-          incomingTouch.target = { x: frame.x, y: frame.y, amount: frame.amount };
-          incomingTouch.updatedAt = now;
-        }
-      }
-      invalidateRemote();
-    },
-    bubble(text, duration) {
-      if (displayMode === 'local' || isHidden()) return;
-      if (!bubble) bubble = { text, until: performance.now() + duration };
-      else if (queuedBubbles.length < 2) queuedBubbles.push({ text, duration });
-      invalidateRemote();
-    },
-    notice: showRemoteNotice,
-  });
-
-  function incomingTouchPose(touch: NonNullable<typeof incomingTouch>, now: number) {
-    if (touch.mode === 'legacy') {
-      const elapsed = now - touch.startedAt;
-      if (elapsed >= 900) return null;
-      const amount = Math.sin(Math.PI * elapsed / 900);
-      invalidateRemote(33);
-      return {
-        x: (touch.action === 'pinch_cheek' ? -35 : Math.sin(elapsed / 80) * 22) * amount,
-        y: 10 * amount, amount, returning: elapsed > 450,
-      };
-    }
-
-    // 丢失结束帧时也能回弹。接收端用本地时间平滑采样之间的位移，不依赖双方时钟。
-    if (touch.releasedAt === undefined && now - touch.updatedAt >= gestureTimeoutMs) touch.releasedAt = now;
-    if (touch.releasedAt !== undefined) {
-      const progress = Math.min(1, (now - touch.releasedAt) / 260);
-      if (progress >= 1) return null;
-      const strength = 1 - smoothStep(progress);
-      invalidateRemote(16);
-      return { x: touch.pose.x * strength, y: touch.pose.y * strength,
-        amount: touch.pose.amount * strength, returning: true };
-    }
-
-    const blend = 1 - Math.exp(-(now - touch.drawnAt) / 35);
-    touch.drawnAt = now;
-    let moving = false;
-    for (const key of ['x', 'y', 'amount'] as const) {
-      const difference = touch.target[key] - touch.pose[key];
-      if (Math.abs(difference) <= (key === 'amount' ? 0.01 : 0.25)) touch.pose[key] = touch.target[key];
-      else {
-        touch.pose[key] += difference * blend;
-        moving = true;
-      }
-    }
-    invalidateRemote(moving ? 16 : Math.max(1, touch.updatedAt + gestureTimeoutMs - now));
-    return { ...touch.pose, returning: false };
-  }
-
-  function clearIncomingRemoteTouch() {
-    if (!incomingTouch) return false;
-    incomingTouch = null;
-    updateSceneLabel();
-    return true;
-  }
-
-  function stopRemotePreview() {
-    remoteClient.finishGesture();
-    const pointerId = remotePreview?.pointerId ?? pendingRemoteDrag?.pointerId;
-    remotePreview = null;
-    pendingRemoteDrag = null;
-    if (pointerId !== undefined && canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
-  }
-
-  function resetRemotePresentation() {
-    stopRemotePreview();
-    bubble = null;
-    queuedBubbles.length = 0;
-    notice = null;
-  }
-
-  function applyRemoteSettings(next: RemoteSettings) {
+  function setSceneLayout(mode: SlotDisplayMode, gapPercent: number) {
     const previousMode = displayMode;
     const previousWidth = layoutWidthInSlots();
-    remoteSettings = next;
-    displayMode = remoteConfigured(next) ? preferredRemoteDisplay(next) : 'local';
-    stage.classList.toggle('dual-pet', displayMode === 'both');
-    stage.classList.toggle('remote-only-pet', displayMode === 'remote');
+    displayMode = mode;
+    slots = layoutSlots(mode, gapPercent);
+    stage.classList.toggle('dual-pet', mode === 'both');
+    stage.classList.toggle('remote-only-pet', mode === 'remote');
     stage.style.setProperty('--local-slot-width', `${100 / layoutWidthInSlots()}%`);
-    if (displayMode !== previousMode) {
-      // 角色改变位置时，结束旧命中区上的手势，但保留连接。
-      resetRemotePresentation();
-      closeRemoteTools();
+    const modeChanged = mode !== previousMode;
+    const widthChanged = layoutWidthInSlots() !== previousWidth;
+    if (modeChanged) {
       clearKeyProjections();
-      if (displayMode === 'remote') status.setAttribute('aria-hidden', 'true');
+      if (mode === 'remote') status.setAttribute('aria-hidden', 'true');
       else status.removeAttribute('aria-hidden');
       updateSceneLabel();
-      scheduleMotion();
-    } else if (layoutWidthInSlots() !== previousWidth) {
-      // 间距变化时远端命中坐标已移动，结束旧手势但保留消息气泡和联机状态。
-      stopRemotePreview();
-      scheduleMotion();
     }
-    if (next.dnd) {
-      if (clearIncomingRemoteTouch()) scheduleMotion();
-      bubble = null;
-      queuedBubbles.length = 0;
-    }
-    const dndButton = remoteMenu.querySelector<HTMLButtonElement>('[data-command="dnd"]')!;
-    dndButton.textContent = next.dnd ? '关闭免打扰' : '开启免打扰';
-    if (tauri) remoteClient.configure(next, !isHidden());
-    invalidateRemote();
-  }
-
-  function invalidateRemote(delay = 0) {
-    if (isHidden() || (displayMode === 'local' && !incomingTouch)) return;
-    const due = performance.now() + delay;
-    if (remoteTimer !== undefined && remoteTimerAt <= due) return;
-    window.clearTimeout(remoteTimer);
-    remoteTimerAt = due;
-    remoteTimer = window.setTimeout(() => {
-      remoteTimer = undefined;
-      remoteTimerAt = Infinity;
-      if (!isHidden()) render();
-    }, delay);
-  }
-
-  function renderRemote(now: number) {
-    if (displayMode === 'local' || exitStartedAt !== null) {
-      remoteHit = null;
-      return;
-    }
-    if (remotePreview?.releasedAt !== undefined) {
-      remotePreview.amount = Math.max(0, 1 - (now - remotePreview.releasedAt) / 260);
-      if (remotePreview.amount === 0) remotePreview = null;
-    }
-    if (bubble && now >= bubble.until) {
-      const next = queuedBubbles.shift();
-      bubble = next ? { text: next.text, until: now + next.duration } : null;
-    }
-    if (notice && now >= notice.until) notice = null;
-    const labels: Record<Activity, string> = {
-      idle: '在线', typing: '敲键中', mouse: '忙碌中', slacking: '摸鱼中', sleeping: '打盹中',
-    };
-    const badge = !remoteSettings.showRemoteBadge ? ''
-      : remotePeer ? (remotePeer.dnd ? '免打扰中' : labels[remotePeer.activity]) : remoteStatusLabel[remoteStatus];
-    const current = remotePeer?.characterId === 'yier' ? '一二' : remotePeer?.characterId === 'bubu' ? '布布'
-      : character === '一二' ? '布布' : '一二';
-    if (displayMode === 'remote') {
-      canvas.setAttribute('aria-label', `${current}，${badge || (remotePeer ? '在线' : '未连接')}`);
-    }
-    const overlay = notice ? { text: notice.text, opacity: 1 }
-      : bubble ? { text: bubble.text, opacity: Math.min(1, (bubble.until - now) / 400) } : null;
-    ctx.save();
-    ctx.setTransform(slotWidth() / scene.width, 0, 0, canvas.height / scene.height,
-      displayMode === 'both' ? slotWidth() * (1 + gapInSlots()) : 0, 0);
-    remoteHit = drawRemoteScene(ctx, now - remotePoseAt, remotePeer, current, remotePreview, badge, overlay, workstation);
-    ctx.restore();
-    if (remotePreview?.releasedAt !== undefined || (remotePeer && remotePeer.activity !== 'idle')) {
-      invalidateRemote(33);
-    } else {
-      // 文字静止时等到淡出或到期，无需持续请求动画帧。
-      const nextBubbleFrame = bubble ? Math.max(33, bubble.until - now - 400) : Infinity;
-      const nextFrame = Math.min(nextBubbleFrame, notice ? notice.until - now : Infinity);
-      if (Number.isFinite(nextFrame)) invalidateRemote(nextFrame);
-    }
-  }
-
-  function isRemotePoint(event: MouseEvent) {
-    if (displayMode !== 'both') return displayMode === 'remote';
-    const box = canvas.getBoundingClientRect();
-    const gap = gapInSlots();
-    // 宽松时中间空白可以用来拖动窗口，紧凑时两槽共享边缘以重叠区域中线分界。
-    const boundary = 1 + (gap < 0 ? gap / 2 : gap);
-    return event.clientX >= box.left + box.width * boundary / layoutWidthInSlots();
-  }
-
-  function showRemoteNotice(text: string) {
-    notice = { text, until: performance.now() + 2_000 };
-    invalidateRemote();
-    if (!remoteTools.hidden) {
-      remoteFeedback.textContent = text;
-      remoteFeedback.hidden = false;
-    }
-  }
-
-  function showRemoteTools(compose: boolean) {
-    if (displayMode === 'local') return;
-    remoteTools.hidden = false;
-    remoteMenu.hidden = compose;
-    remoteCompose.hidden = !compose;
-    remoteFeedback.hidden = true;
-    // X11 的原生帧覆盖 WebView，操作菜单期间临时呈现 WebView 自己的画面。
-    if (frameBuffer && nativeFrameVisible) clearNativeRemoteOverlay();
-    // 右键打开时焦点原先留在画布，移入面板才能直接用 Esc 关闭。
-    remoteTools.scrollTop = 0;
-    (compose ? remoteMessage : remoteMenu).focus({ preventScroll: true });
-  }
-
-  function openRemoteMenu() {
-    showRemoteTools(false);
-  }
-
-  function closeRemoteTools() {
-    if (remoteTools.hidden) return;
-    const restoreFocus = remoteTools.contains(document.activeElement) && document.hasFocus();
-    remoteTools.hidden = true;
-    remoteMessage.value = '';
-    if (restoreFocus) canvas.focus({ preventScroll: true });
-    invalidateRemote();
+    if (modeChanged || widthChanged) scheduleMotion();
+    return { modeChanged, widthChanged };
   }
 
   function clearNativeRemoteOverlay() {
@@ -778,47 +513,6 @@ async function startBearScene(
     nativeFrameVisible = false;
     void tauri?.core.invoke('present_pet_frame', new ArrayBuffer(0)).catch(console.error);
   }
-
-  remoteTools.addEventListener('click', event => {
-    const button = event.target instanceof Element ? event.target.closest('button') : null;
-    if (!button) return;
-    const action = button.dataset.action;
-    if (isAction(action)) {
-      const error = remoteClient.sendAction(action);
-      if (error) showRemoteNotice(error);
-      else closeRemoteTools();
-    } else if (button.dataset.command === 'compose') {
-      showRemoteTools(true);
-    } else if (button.dataset.command === 'close') {
-      closeRemoteTools();
-    } else if (button.dataset.command === 'settings') {
-      closeRemoteTools();
-      void tauri?.core.invoke('open_pet_settings').catch(() => showRemoteNotice('打开设置失败'));
-    } else if (button.dataset.command === 'reconnect') {
-      remoteClient.reconnect();
-      closeRemoteTools();
-    } else if (button.dataset.command === 'dnd') {
-      void tauri?.core.invoke('set_remote_settings', { remote: { ...remoteSettings, dnd: !remoteSettings.dnd } })
-        .catch(() => showRemoteNotice('保存免打扰设置失败'));
-    }
-  });
-  remoteCompose.addEventListener('submit', event => {
-    event.preventDefault();
-    const error = remoteClient.sendBubble(remoteMessage.value.trim());
-    if (error) showRemoteNotice(error);
-    else closeRemoteTools();
-  });
-  remoteTools.addEventListener('keydown', event => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeRemoteTools();
-    }
-  });
-  canvas.addEventListener('dblclick', event => {
-    if (!isRemotePoint(event) || performance.now() < remoteClickSuppressedUntil) return;
-    if (!remotePeer) showRemoteNotice('伙伴当前不在线');
-    else showRemoteTools(true);
-  });
 
   function clearRestTimer(): void {
     window.clearTimeout(restTimer);
@@ -1003,9 +697,27 @@ async function startBearScene(
     return fishing !== null && fishing.amount > 0;
   }
 
+  function sourceRate(idle: ActiveIdle) {
+    if (!idle.action || idle.action.motion || !isShortIdle(idle.kind)) return 1;
+    return shortIdleActions[idle.kind].durationMs / actionDuration(idle.action);
+  }
+
+  function timelinePoseAt(now: number): ActionPose | undefined {
+    if (activeIdle?.kind === 'timeline' && activeIdle.action) {
+      return sampleActionPose(activeIdle.action, now - activeIdle.startedAt);
+    }
+    if (idleExit?.kind !== 'timeline') return;
+    const elapsed = now - idleExit.at;
+    if (elapsed >= idleExit.duration) {
+      idleExit = null;
+      return;
+    }
+    return sampleActionExit(idleExit.pose, elapsed, idleExit.duration);
+  }
+
   function currentDeskIdleAt(now: number): DeskIdlePose | null {
-    if (activeIdle && activeIdle.kind !== 'fishing') {
-      return deskIdlePoseAt(activeIdle.kind, now - activeIdle.startedAt, character);
+    if (activeIdle && activeIdle.kind !== 'fishing' && activeIdle.kind !== 'timeline') {
+      return deskIdlePoseAt(activeIdle.kind, (now - activeIdle.startedAt) * sourceRate(activeIdle), character, activeIdle.action?.motion);
     }
     if (idleExit?.kind === 'desk') {
       const pose = deskIdleExitPoseAt(idleExit.from, now - idleExit.at);
@@ -1034,8 +746,9 @@ async function startBearScene(
     return Math.min(lastActivityAt + idleDelayMs, nextShortIdleAt()) - now;
   }
 
-  function startIdle(kind: IdleKind, now: number, manual = false): void {
-    activeIdle = manual ? { kind, startedAt: now, manual: true } : { kind, startedAt: now };
+  function startIdle(kind: MotionKind, now: number, manual = false, action?: SceneAction): void {
+    activeIdle = { kind, startedAt: now, manual, action };
+    actionImage?.prepare(action);
     if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
       restartRestTimer(now);
     }
@@ -1043,22 +756,27 @@ async function startBearScene(
     clearKeyProjections();
     clearMouseClickEffects();
     updateSceneLabel();
-    status.textContent = restReminder?.phase === 'rubbing' ? restReminderAnnouncement : `${character}${idleDescriptions[kind]}`;
+    status.textContent = restReminder?.phase === 'rubbing' ? restReminderAnnouncement : `${characterName}${idleStatus(activeIdle)}`;
   }
 
   function beginIdleExit(now: number, queueSleep = false, keepManual = true): void {
     if (!activeIdle) return;
     const elapsedMs = now - activeIdle.startedAt;
     const manual = keepManual && Boolean(activeIdle.manual);
-    if (isShortIdle(activeIdle.kind)) lastShortIdleEndedAt = now;
+    if (activeIdle.action || isShortIdle(activeIdle.kind)) lastShortIdleEndedAt = now;
     if (activeIdle.kind === 'fishing') {
       idleExit = { kind: 'fishing', at: now, elapsedMs };
+    } else if (activeIdle.kind === 'timeline') {
+      const pose = timelinePoseAt(now);
+      idleExit = pose ? { kind: 'timeline', at: now, pose, duration: activeIdle.action?.exitMs ?? 180, manual,
+        action: activeIdle.action, elapsed: elapsedMs } : null;
     } else {
-      const from = deskIdlePoseAt(activeIdle.kind, elapsedMs, character);
-      idleExit = from ? { kind: 'desk', at: now, from, ...(manual ? { manual: true } : {}) } : null;
+      const from = deskIdlePoseAt(activeIdle.kind, elapsedMs * sourceRate(activeIdle), character, activeIdle.action?.motion);
+      idleExit = from ? { kind: 'desk', at: now, from, manual } : null;
     }
-    const previousText = `${character}${idleDescriptions[activeIdle.kind]}`;
+    const previousText = `${characterName}${idleStatus(activeIdle)}`;
     activeIdle = null;
+    actionImage?.invalidate();
     pendingSleep = queueSleep;
     if (status.textContent === previousText || status.textContent === restReminderAnnouncement) status.textContent = '';
     updateSceneLabel();
@@ -1091,23 +809,39 @@ async function startBearScene(
       return;
     }
 
+    if (activeIdle.kind === 'timeline') {
+      const remaining = actionDuration(activeIdle.action!) - (now - activeIdle.startedAt);
+      if (remaining <= 0) {
+        beginIdleExit(now);
+        scheduleMotion();
+      } else {
+        armIdleTimer(now, Math.min(deskIdleFrameMs, remaining));
+      }
+      return;
+    }
     if (isShortIdle(activeIdle.kind)) {
-      const action = shortIdleActions[activeIdle.kind];
+      const source = shortIdleActions[activeIdle.kind];
+      const duration = activeIdle.action ? actionDuration(activeIdle.action) : source.durationMs;
       const elapsed = now - activeIdle.startedAt;
-      const remaining = action.durationMs - elapsed;
+      const remaining = duration - elapsed;
       if (remaining <= 0) {
         beginIdleExit(now);
         scheduleMotion();
         return;
       }
-      if ('nextFrameIn' in action) {
-        armIdleTimer(now, action.nextFrameIn(elapsed));
+      // JSON 时长改变播放速度，原画稿的采样和退出姿势仍在其原始时间坐标内计算。
+      const rate = sourceRate(activeIdle);
+      const overlay = activeIdle.action?.overlay;
+      const nextCue = !overlay ? Infinity : elapsed < overlay.fromMs ? overlay.fromMs - elapsed
+        : elapsed < overlay.untilMs ? overlay.untilMs - elapsed : Infinity;
+      if ('nextFrameIn' in source) {
+        armIdleTimer(now, Math.min(source.nextFrameIn(elapsed * rate) / rate, remaining, nextCue));
         return;
       }
-      const enterMs = deskIdleEnterMs[activeIdle.kind];
+      const enterMs = deskIdleEnterMs[activeIdle.kind] / rate;
       if (elapsed < enterMs) scheduleMotion();
       const wait = elapsed < enterMs ? enterMs - elapsed : deskIdleFrameMs;
-      armIdleTimer(now, Math.min(wait, remaining));
+      armIdleTimer(now, Math.min(wait, remaining, nextCue));
       return;
     }
 
@@ -1137,15 +871,18 @@ async function startBearScene(
       ctx.save();
       ctx.beginPath();
       // 只看伙伴时本地动画继续推进，联机活动状态仍会更新。
-      ctx.rect(0, 0, displayMode === 'both' ? slotWidth() : 0, canvas.height);
+      ctx.rect(0, 0, slots.local.visible ? slotWidth() : 0, canvas.height);
       ctx.clip();
-      drawFrame();
-      ctx.restore();
-    } else {
-      drawFrame();
     }
-    renderRemote(performance.now());
-    if (remoteSettings.enabled) remoteClient.publish();
+    try {
+      drawFrame();
+    } finally {
+      // 自己和伙伴共用画布。画完自己槽后释放外观，伙伴仍按联机模板绘制。
+      setLocalCharacterAppearance(ctx, character);
+      if (displayMode !== 'local') ctx.restore();
+    }
+    extensions.render(ctx, performance.now());
+    extensions.publish();
     syncPassThroughHover();
     if (frameBuffer) {
       if (canvasProjections.length) {
@@ -1161,7 +898,7 @@ async function startBearScene(
   }
 
   function queueNativeFrame(): void {
-    if (!tauri || !frameBuffer || !nativeFrameEnabled || isHidden() || !remoteTools.hidden) return;
+    if (!tauri || !frameBuffer || !nativeFrameEnabled || isHidden() || extensions.toolsVisible) return;
     nativeFrameDirty = true;
     if (nativeFrameTimer !== undefined || nativeFramePending) return;
 
@@ -1172,7 +909,7 @@ async function startBearScene(
   }
 
   async function sendNativeFrame(): Promise<void> {
-    if (!tauri || !frameBuffer || !nativeFrameDirty || !remoteTools.hidden) return;
+    if (!tauri || !frameBuffer || !nativeFrameDirty || extensions.toolsVisible) return;
     nativeFrameDirty = false;
     nativeFramePending = true;
     try {
@@ -1186,7 +923,7 @@ async function startBearScene(
       packet.set(rgba, 9);
       await tauri.core.invoke('present_pet_frame', packet.buffer);
       nativeFrameVisible = true;
-      if (!remoteTools.hidden) clearNativeRemoteOverlay();
+      if (extensions.toolsVisible) clearNativeRemoteOverlay();
     } catch (error) {
       nativeFrameEnabled = false;
       console.error('呈现桌宠帧失败', error);
@@ -1199,12 +936,29 @@ async function startBearScene(
     }
   }
 
+  function drawActiveOverlay(hit: HeadHitArea | null, now: number) {
+    if (hit && activeIdle?.action) {
+      pluginAvatar.drawActionLayers(ctx, activeIdle.action, hit, now - activeIdle.startedAt, 1, character);
+    } else if (hit && idleExit?.kind === 'timeline' && idleExit.action) {
+      const opacity = 1 - smoothStep((now - idleExit.at) / idleExit.duration);
+      pluginAvatar.drawActionLayers(ctx, idleExit.action, hit, idleExit.elapsed, opacity, character);
+    }
+    const overlay = activeIdle?.action?.overlay;
+    if (!overlay || !hit || !activeIdle) return;
+    const elapsed = now - activeIdle.startedAt;
+    if (elapsed < overlay.fromMs || elapsed >= overlay.untilMs) return;
+    const anchor = pluginAvatar.headTop(ctx.getTransform(), hit.transform);
+    drawActionOverlay(ctx, { x: Math.max(32, Math.min(scene.width - 32, anchor.x)),
+      y: Math.max(58, anchor.y) }, overlay, actionImage?.bitmap);
+  }
+
   function drawFrame(): void {
     const now = performance.now();
     if (frameBuffer && displayMode === 'local') ctx.reset?.();
     ctx.setTransform(slotWidth() / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
     if (displayMode === 'local') ctx.clearRect(0, 0, scene.width, scene.height);
     if (exitStartedAt !== null) {
+      setLocalCharacterAppearance(ctx, character, characterAppearance);
       const elapsed = Math.min(now - exitStartedAt, exitMs);
       headHitArea = null;
       fishingFrameVisible = false;
@@ -1214,6 +968,7 @@ async function startBearScene(
     if (entranceStartedAt !== null) {
       const elapsed = now - entranceStartedAt;
       if (elapsed < entranceMs) {
+        setLocalCharacterAppearance(ctx, character, characterAppearance);
         headHitArea = null;
         fishingFrameVisible = false;
         drawEntrance(ctx, elapsed, character, workstation);
@@ -1222,10 +977,12 @@ async function startBearScene(
       endEntrance(now);
     }
     updateCharacterSwitch(now);
+    setLocalCharacterAppearance(ctx, character, characterAppearance);
     const sweatMotion = sweat && {
       elapsedMs: now - sweat.startedAt,
       opacity: 1 - Math.min(1, Math.max(0, (now - sweat.lastPressAt - rapidKeyGapMs) / sweatFadeMs)),
     };
+    const actionPose = timelinePoseAt(now);
     let fishing = fishingMotionAt(now);
     let deskIdle = currentDeskIdleAt(now);
     if (advanceRestReminder(now)) {
@@ -1238,24 +995,21 @@ async function startBearScene(
       scheduleIdleTick(now);
     }
     const amount = isFishingVisible(fishing) ? fishing.amount : 0;
-    const facing = gazeKey ? keyPosition(gazeKey, workstation.devicesFacePet).facing : 'left';
+    const facing = activeIdle?.action?.facing ?? (idleExit?.kind === 'timeline' ? idleExit.action?.facing : undefined)
+      ?? (gazeKey ? keyPosition(gazeKey, workstation.devicesFacePet).facing : 'left');
     if (characterSwitch) {
       headHitArea = null;
       fishingFrameVisible = false;
       drawCharacterSwitch(ctx, now - characterSwitch.startedAt, character, characterSwitch.to, facing, workstation);
       return;
     }
-    if (incomingTouch) {
-      const touch = incomingTouch;
-      const pose = incomingTouchPose(touch, now);
-      if (pose) {
-        fishingFrameVisible = false;
-        headHitArea = touch.action === 'pinch_cheek'
-          ? drawCheekPinchFrame(ctx, workstation, character, pose)
-          : drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, pose, sweatMotion);
-        return;
-      }
-      clearIncomingRemoteTouch();
+    const touch = extensions.sampleTouch(now);
+    if (touch) {
+      fishingFrameVisible = false;
+      headHitArea = touch.action === 'pinch_cheek'
+        ? drawCheekPinchFrame(ctx, workstation, character, touch.pose)
+        : drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, touch.pose, sweatMotion);
+      return;
     }
     if (cheekPinch.amount > 0) {
       fishingFrameVisible = false;
@@ -1263,44 +1017,46 @@ async function startBearScene(
       return;
     }
     fishingFrameVisible = amount >= fishingHandoff;
-    if (deskIdle?.kind === 'makeup') {
-      headHitArea = drawMakeupFrame(ctx, workstation, deskIdle.pose);
-      return;
-    }
-    if (deskIdle?.kind === 'cheekRub') {
-      const reminder = restReminder;
-      const exit = reminder?.phase === 'closing' && idleExit?.kind === 'desk' && idleExit.from.kind === 'cheekRub'
-        ? { elapsed: now - idleExit.at, duration: cheekRubExitDuration(idleExit.from.pose) }
-        : null;
-      const offset = reminder?.phase === 'rubbing' ? restReminderSceneOffset
-        : exit ? restReminderSceneOffset * (1 - smoothStep(exit.elapsed / exit.duration)) : 0;
-      ctx.save();
-      ctx.translate(0, offset);
-      headHitArea = drawCheekRubFrame(ctx, workstation, character, deskIdle.pose);
-      ctx.restore();
-      if (reminder?.phase === 'rubbing' && activeIdle) {
-        drawRestReminderTitle(ctx, now - activeIdle.startedAt, reducedMotion.matches);
-        if (reminder.respondBy !== null) {
-          const bubbleElapsed = now - reminder.respondBy + restReminderResponseMs;
-          drawRestReminderButton(ctx, restButton, reducedMotion.matches, bubbleElapsed);
+    const reminder = restReminder;
+    const reminderExit = reminder?.phase === 'closing' && idleExit?.kind === 'desk' && idleExit.from.kind === 'cheekRub'
+      ? { elapsed: now - idleExit.at, duration: cheekRubExitDuration(idleExit.from.pose) }
+      : null;
+    const verticalOffset = reminder?.phase === 'rubbing' ? restReminderSceneOffset
+      : reminderExit ? restReminderSceneOffset * (1 - smoothStep(reminderExit.elapsed / reminderExit.duration)) : 0;
+    const presented = actionPresenter.draw(ctx, workstation, character, deskIdle, {
+      verticalOffset,
+      restOverlay() {
+        if (reminder?.phase === 'rubbing' && activeIdle) {
+          drawRestReminderTitle(ctx, now - activeIdle.startedAt, reducedMotion.matches);
+          if (reminder.respondBy !== null) {
+            const bubbleElapsed = now - reminder.respondBy + restReminderResponseMs;
+            drawRestReminderButton(ctx, restButton, reducedMotion.matches, bubbleElapsed);
+          }
+        } else if (reminder?.phase === 'closing' && reminderExit) {
+          drawRestReminderTitle(ctx, reminder.rubbingElapsedMs + reminderExit.elapsed, reducedMotion.matches, reminderExit.elapsed);
         }
-      } else if (reminder?.phase === 'closing' && exit) {
-        drawRestReminderTitle(ctx, reminder.rubbingElapsedMs + exit.elapsed, reducedMotion.matches, exit.elapsed);
-      }
-      return;
-    }
-    if (deskIdle?.kind === 'stretch') {
-      const { artwork, chairMs } = deskIdle.pose;
-      const chair = stretchChairMotion(chairMs);
-      headHitArea = artwork
-        ? drawStretchFrame(ctx, workstation, character, artwork, chair)
-        : drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, headRub, sweatMotion, chair);
-      if (!artwork) drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
+      },
+      drawChairTransition(chair) {
+        const hit = drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, headRub, sweatMotion, chair);
+        drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
+        return hit;
+      },
+    });
+    if ('hit' in presented) {
+      headHitArea = presented.hit;
+      drawActiveOverlay(headHitArea, now);
       return;
     }
     if (!fishing || amount === 0) {
+      // 仅当自己槽进入打盹时加载素材。初始化和远端打盹都不会触发本机解码。
+      if (deskIdle?.kind === 'sleep' && slots.local.visible && sleepResources && !sleepResources.requested) {
+        void sleepResources.load().then(() => render()).catch(error => console.error('读取插件道具失败', error));
+      }
       headHitArea = drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, headRub, sweatMotion,
-        undefined, 1, deskIdle, false, undefined, typingLean);
+        undefined, 1, presented.idle, false, undefined, typingLean, deskIdle?.kind === 'sleep' && sleepResources ? {
+          props: sleepResources.props, pillow: appearance?.pillows[characterIdFor(character)],
+        } : undefined, actionPose);
+      drawActiveOverlay(headHitArea, now);
       drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
       return;
     }
@@ -1331,12 +1087,12 @@ async function startBearScene(
   }
 
   function updateSceneLabel(): void {
-    const label = exitStartedAt !== null ? `${character}正在蹬桌下班`
-      : entranceStartedAt !== null ? `${character}正在从键盘后粗现`
-      : characterSwitch ? `${character}正在交接给${characterSwitch.to}`
-      : incomingTouch ? `${character}正在被伙伴${incomingTouch.action === 'pat_head' ? '揉头' : '捏脸'}`
-      : cheekPinchGesture ? `${character}正在被捏脸`
-      : activeIdle === null ? `${character}坐在键盘和鼠标前` : `${character}${idleDescriptions[activeIdle.kind]}`;
+    const label = exitStartedAt !== null ? `${characterName}正在蹬桌下班`
+      : entranceStartedAt !== null ? `${characterName}正在从键盘后粗现`
+      : characterSwitch ? `${characterName}正在交接给${characterSwitch.to === selectedCharacter ? selectedCharacterName : characterSwitch.to}`
+      : extensions.touchAction ? `${characterName}正在被伙伴${extensions.touchAction === 'pat_head' ? '揉头' : '捏脸'}`
+      : cheekPinchGesture ? `${characterName}正在被捏脸`
+      : activeIdle === null ? `${characterName}坐在键盘和鼠标前` : `${characterName}${idleStatus(activeIdle)}`;
     canvas.setAttribute('aria-label', label);
   }
 
@@ -1355,20 +1111,24 @@ async function startBearScene(
       characterSwitch = null;
       idleExit = null;
       character = selectedCharacter;
+      characterName = selectedCharacterName;
+      characterAppearance = selectedCharacterAppearance;
       updateSceneLabel();
-      status.textContent = `已选择${character}`;
+      status.textContent = `已选择${characterName}`;
       return;
     }
 
     if (characterSwitch && now - characterSwitch.startedAt >= characterSwitchMs) {
       character = characterSwitch.to;
+      characterName = character === selectedCharacter ? selectedCharacterName : character;
+      characterAppearance = character === selectedCharacter ? selectedCharacterAppearance : undefined;
       characterSwitch = null;
       updateSceneLabel();
-      status.textContent = `已选择${character}`;
+      status.textContent = `已选择${characterName}`;
     }
     // 快速切回时先完成当前交接，再按最后一次选择继续。
     if (!characterSwitch && selectedCharacter !== character && !currentDeskIdleAt(now)
-      && !isFishingVisible(fishingMotionAt(now))) {
+      && !timelinePoseAt(now) && !isFishingVisible(fishingMotionAt(now))) {
       characterSwitch = { to: selectedCharacter, startedAt: now };
       updateSceneLabel();
       status.textContent = `正在切换到${selectedCharacter}`;
@@ -1398,7 +1158,8 @@ async function startBearScene(
         shortIdleAttemptedForAt = lastActivityAt;
         shortIdleDelayMs = randomShortIdleDelay();
         if (Math.random() < shortIdleTriggerChance) {
-          startIdle(pickShortIdle(character), now);
+          const action = chooseIdleAction(enabledActions, character);
+          if (action) startIdle(actionRenderer(action) ?? 'timeline', now, false, action);
         } else {
           scheduleIdleTick(now);
           return;
@@ -1413,13 +1174,18 @@ async function startBearScene(
   }
 
   function isManualInteractionActive(): boolean {
-    return Boolean(activeIdle?.manual || (idleExit?.kind === 'desk' && idleExit.manual));
+    return Boolean(activeIdle?.manual || (idleExit && idleExit.kind !== 'fishing' && idleExit.manual));
   }
 
-  function triggerInteraction(kind: ShortIdleKind): void {
-    if (exitStartedAt !== null || isHidden() || characterSwitch) return;
-    const action = shortIdleActions[kind];
-    if ('ready' in action && !action.ready(character)) return;
+  function triggerInteraction(kind: ShortIdleKind): boolean {
+    // 旧联机消息仍用原名称，通过动作 ID 找已迁移的配置。
+    const id = kind.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+    const action = enabledActions.find(item => (actionRenderer(item) === kind || item.id === id) && supportsAction(item, character));
+    return action ? playAction(action) : false;
+  }
+
+  function playAction(action: SceneAction): boolean {
+    if (!supportsAction(action, character) || exitStartedAt !== null || isHidden() || characterSwitch) return false;
     const now = performance.now();
     endEntrance(now);
     finishRestReminder(now);
@@ -1427,10 +1193,11 @@ async function startBearScene(
     resetInput(true, true);
     idleExit = null;
     lastActivityAt = now;
-    startIdle(kind, now, true);
+    startIdle(actionRenderer(action) ?? 'timeline', now, true, action);
     render();
     scheduleIdleTick(now);
     scheduleMotion();
+    return true;
   }
 
   function recordActivity(): void {
@@ -1453,8 +1220,20 @@ async function startBearScene(
     }
   }
 
-  function selectCharacter(next: Character): void {
-    if (selectedCharacter === next) return;
+  function selectCharacter(next: Character, name: string = next, nextAppearance?: CharacterAppearance): void {
+    if (selectedCharacter === next) {
+      // 同一模板的角色包共享动画，切换角色或更新插件时直接重绘外观。
+      selectedCharacterName = name;
+      selectedCharacterAppearance = nextAppearance;
+      if (character === next && !characterSwitch && (characterName !== name || characterAppearance !== nextAppearance)) {
+        characterName = name;
+        characterAppearance = nextAppearance;
+        updateSceneLabel();
+        status.textContent = `已选择${characterName}`;
+        render();
+      }
+      return;
+    }
     endEntrance();
     finishRestReminder(performance.now());
     wakeFromIdle(true);
@@ -1463,6 +1242,8 @@ async function startBearScene(
     finishKeyTap(false);
     canvas.classList.remove('head-rub-hover');
     selectedCharacter = next;
+    selectedCharacterName = name;
+    selectedCharacterAppearance = nextAppearance;
     clearKeyProjections();
     clearMouseClickEffects();
     render();
@@ -1650,7 +1431,7 @@ async function startBearScene(
   }
 
   function updateInput(motion: KeyMotion): void {
-    status.textContent = `${character}${motion.holds > 0 ? '按下' : '松开'} ${motion.key.label} 键`;
+    status.textContent = `${characterName}${motion.holds > 0 ? '按下' : '松开'} ${motion.key.label} 键`;
     scheduleMotion();
   }
 
@@ -1739,7 +1520,7 @@ async function startBearScene(
   }
 
   window.addEventListener('keydown', (event) => {
-    if (!inputEnabled || exitStartedAt !== null || (event.target instanceof Node && remoteTools.contains(event.target))) return;
+    if (!inputEnabled || exitStartedAt !== null || extensions.ownsTarget(event.target)) return;
     recordActivity();
     if (isManualInteractionActive()) return;
     if (event.target instanceof Element && header.contains(event.target)
@@ -1751,7 +1532,7 @@ async function startBearScene(
   });
 
   window.addEventListener('keyup', (event) => {
-    if (!inputEnabled || exitStartedAt !== null || (event.target instanceof Node && remoteTools.contains(event.target))) return;
+    if (!inputEnabled || exitStartedAt !== null || extensions.ownsTarget(event.target)) return;
     recordActivity();
     const source = `key:${event.code}`;
     if (!inputs.has(source)) return;
@@ -1785,7 +1566,7 @@ async function startBearScene(
         if (!fishingFrameVisible && !characterSwitch && entranceStartedAt === null && exitStartedAt === null) {
           addMouseClickEffect(mouseClickEffects, button, mouse, workstation.devicesFacePet, performance.now());
         }
-        status.textContent = `${character}点击鼠标${mouseButtonLabels[button]}`;
+        status.textContent = `${characterName}点击鼠标${mouseButtonLabels[button]}`;
       }
       scheduleMotion();
       return;
@@ -1813,32 +1594,7 @@ async function startBearScene(
   }
 
   window.addEventListener('pointermove', (event) => {
-    if (pendingRemoteDrag?.pointerId === event.pointerId) {
-      if ((event.buttons & 1) === 0) finishRemoteDrag();
-      else if (movedPastTap(event, pendingRemoteDrag.start)) {
-        finishRemoteDrag();
-        startPetDragging();
-      }
-      return;
-    }
-    if (remotePreview?.pointerId === event.pointerId && remotePreview.releasedAt === undefined) {
-      const point = scenePoint(event);
-      const dx = point.x - remotePreview.start.x;
-      const dy = point.y - remotePreview.start.y;
-      const distance = Math.hypot(dx, dy);
-      const scale = Math.max(1, distance / gestureRadius);
-      remotePreview.x = dx / scale;
-      remotePreview.y = dy / scale;
-      remotePreview.amount = Math.min(1, distance / 20);
-      if (!remotePreview.delivery && distance >= 7) {
-        remotePreview.delivery = remoteClient.startGesture(remotePreview.action, remotePreview);
-        remoteClickSuppressedUntil = performance.now() + 450;
-      } else if (remotePreview.delivery === 'live') {
-        remoteClient.moveGesture(remotePreview);
-      }
-      invalidateRemote();
-      return;
-    }
+    if (extensions.pointerMove(event)) return;
     if (event.pointerType !== 'mouse' || !inputEnabled) return;
     recordActivity();
     if (isManualInteractionActive()) return;
@@ -1941,7 +1697,7 @@ async function startBearScene(
       cheekPinchGesture = null;
       if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
       canvas.classList.remove('head-rubbing');
-      if (status.textContent === `正在捏${character}的脸`) status.textContent = '';
+      if (status.textContent === `正在捏${characterName}的脸`) status.textContent = '';
     }
     if (immediate) {
       const wasActive = cheekPinch.amount > 0;
@@ -1963,12 +1719,6 @@ async function startBearScene(
     return Math.hypot(event.clientX - start.x, event.clientY - start.y) >= windowDragThreshold;
   }
 
-  function finishRemoteDrag() {
-    const drag = pendingRemoteDrag;
-    pendingRemoteDrag = null;
-    if (drag && canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId);
-  }
-
   function finishKeyTap(tapped: boolean): void {
     if (!pendingKeyTap) return;
     const { pointerId, key } = pendingKeyTap;
@@ -1985,25 +1735,8 @@ async function startBearScene(
 
   canvas.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null) return;
-    if (!remoteTools.hidden) closeRemoteTools();
-    if (isRemotePoint(event)) {
-      if (event.isPrimary && event.pointerType === 'mouse' && remoteHit && remotePeer) {
-        const point = scenePoint(event);
-        const action = hitTestHead(remoteHit.cheek, point, remoteHit) ? 'pinch_cheek'
-          : hitTestHead(remoteHit.path, point, remoteHit) ? 'pat_head' : null;
-        if (action) {
-          remotePreview = { action, pointerId: event.pointerId, start: point, x: 0, y: 0, amount: 0 };
-          canvas.setPointerCapture(event.pointerId);
-          return;
-        }
-      }
-      if (displayMode === 'remote' && event.isPrimary && event.pointerType === 'mouse') {
-        pendingRemoteDrag = { pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY } };
-        canvas.setPointerCapture(event.pointerId);
-      }
-      return;
-    }
-    if (clearIncomingRemoteTouch()) scheduleMotion();
+    if (extensions.pointerDown(event)) return;
+    if (extensions.clearTouch()) scheduleMotion();
     if (!inputEnabled || isManualInteractionActive()) {
       if (event.isPrimary) startPetDragging();
       return;
@@ -2021,7 +1754,7 @@ async function startBearScene(
         clearMouseClickEffects(80);
         canvas.classList.remove('head-rub-hover');
         canvas.classList.add('head-rubbing');
-        status.textContent = `正在捏${character}的脸`;
+        status.textContent = `正在捏${characterName}的脸`;
         updateSceneLabel();
         scheduleMotion();
       } else if (event.isPrimary && event.pointerType === 'mouse' && isOnHead(point)) {
@@ -2032,7 +1765,7 @@ async function startBearScene(
         clearMouseClickEffects(80);
         canvas.classList.remove('head-rub-hover');
         canvas.classList.add('head-rubbing');
-        status.textContent = `正在揉${character}的头`;
+        status.textContent = `正在揉${characterName}的头`;
         scheduleMotion();
       } else if (event.isPrimary) {
         resetMouseButtons();
@@ -2050,25 +1783,7 @@ async function startBearScene(
     }
   });
   const endPointer = (event: PointerEvent) => {
-    if (pendingRemoteDrag?.pointerId === event.pointerId) {
-      finishRemoteDrag();
-      return;
-    }
-    const preview = remotePreview;
-    if (preview?.pointerId === event.pointerId && preview.releasedAt === undefined) {
-      // 实时手势已在移动时发出；取消捕获也要结束。旧版本才在松开时发送一次动作。
-      if (preview.delivery) remoteClickSuppressedUntil = performance.now() + 450;
-      if (preview.delivery === 'live') remoteClient.finishGesture();
-      if (preview.delivery === 'legacy' && event.type === 'pointerup' && event.button === 0) {
-        const error = remoteClient.sendAction(preview.action);
-        if (error) showRemoteNotice(error);
-      }
-      if (preview.amount > 0) preview.releasedAt = performance.now();
-      else remotePreview = null;
-      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-      invalidateRemote();
-      return;
-    }
+    if (extensions.pointerEnd(event)) return;
     if (cheekPinchGesture?.pointerId === event.pointerId && stopCheekPinch()) scheduleMotion();
     if (headRubGesture?.pointerId === event.pointerId && stopHeadRub()) scheduleMotion();
     if (pendingKeyTap?.pointerId === event.pointerId) {
@@ -2083,8 +1798,8 @@ async function startBearScene(
   window.addEventListener('pointerup', endPointer);
   window.addEventListener('pointercancel', endPointer);
   window.addEventListener('pointerdown', (event) => {
-    if (event.target instanceof Node && remoteTools.contains(event.target)) return;
-    if (event.target === canvas && isRemotePoint(event)) return;
+    if (extensions.ownsTarget(event.target)) return;
+    if (event.target === canvas && extensions.isScenePoint(event)) return;
     recordActivity();
     if (nativeMouse || event.pointerType !== 'mouse' || !inputEnabled || exitStartedAt !== null || isManualInteractionActive()) return;
     if (event.target instanceof Element && header.contains(event.target)) return;
@@ -2139,8 +1854,42 @@ async function startBearScene(
   }
 
   window.addEventListener('blur', () => resetInput());
-  if (petWindow) {
-    void petWindow.listen<RemoteSettings>('remote-settings', ({ payload }) => applyRemoteSettings(payload)).catch(console.error);
+  if (tauri && petWindow) {
+    const appearanceCore = tauri.core;
+    // 先订阅再读取初始值，避免设置页保存时遗漏本机外观更新。
+    let appearanceChanged = false;
+    void petWindow.listen<AppearanceSettings>('pet-appearance', ({ payload }) => {
+      appearanceChanged = true;
+      appearance = payload;
+      render();
+    }).then(async () => {
+      const initial = await appearanceCore.invoke<AppearanceSettings>('get_appearance');
+      if (!appearanceChanged) appearance = initial;
+      render();
+    }).catch(console.error);
+    let characterRevision = 0;
+    async function refreshCharacter() {
+      const revision = ++characterRevision;
+      const { active } = await appearanceCore.invoke<CharacterSelection>('get_character_selection');
+      if (revision === characterRevision) selectCharacter(active.renderer, active.name, active.appearance);
+    }
+    void petWindow.listen<CharacterSelection>('pet-character-selection', ({ payload }) => {
+      characterRevision++;
+      selectCharacter(payload.active.renderer, payload.active.name, payload.active.appearance);
+    }).then(refreshCharacter).catch(console.error);
+    let actionRevision = 0;
+    async function refreshActions() {
+      const revision = ++actionRevision;
+      const actions = await appearanceCore.invoke<InstalledAction[]>('list_plugin_actions');
+      if (revision === actionRevision) enabledActions = actions;
+    }
+    void petWindow.listen('pet-plugins', () => {
+      sleepResources?.invalidate();
+      actionImage?.invalidate();
+      render();
+      void refreshCharacter().catch(console.error);
+      void refreshActions().catch(console.error);
+    }).then(refreshActions).catch(console.error);
     void petWindow.listen<boolean>('pet-input-enabled', ({ payload }) => {
       if (inputEnabled === payload) return;
       inputEnabled = payload;
@@ -2168,7 +1917,6 @@ async function startBearScene(
         setKeyboardLayout(payload.keyboardLayout);
       }
       setProjectionEnabled(payload.keyProjection);
-      selectCharacter(payload.character);
       setRestPreferences(payload.restReminder);
     });
     void petWindow.listen<PassThroughCursor | null>('pet-pass-through-cursor', ({ payload }) => {
@@ -2204,6 +1952,7 @@ async function startBearScene(
         }
       }
     });
+    void petWindow.listen<InstalledAction>('pet-plugin-action', ({ payload }) => playAction(payload)).catch(console.error);
     void petWindow.listen<string>('pet-interact', ({ payload }) => {
       if (isShortIdle(payload)) triggerInteraction(payload);
     });
@@ -2218,8 +1967,8 @@ async function startBearScene(
       clearKeyProjections();
       clearMouseClickEffects();
       exitStartedAt = performance.now();
-      closeRemoteTools();
-      remoteClient.configure(remoteSettings, false);
+      extensions.closeTools();
+      extensions.syncRemoteConnection();
       clearRestTimer();
       syncPassThroughHover();
       updateSceneLabel();
@@ -2228,11 +1977,10 @@ async function startBearScene(
     window.addEventListener('focus', () => resetInput(false));
   }
   function syncVisibility(): void {
-    if (tauri) remoteClient.configure(remoteSettings, !isHidden() && exitStartedAt === null);
+    extensions.syncRemoteConnection();
     if (isHidden()) {
-      closeRemoteTools();
-      window.clearTimeout(remoteTimer);
-      remoteTimer = undefined;
+      extensions.closeTools();
+      extensions.cancelFrame();
       if (frameId !== null) {
         cancelAnimationFrame(frameId);
         frameId = null;
@@ -2269,7 +2017,7 @@ async function startBearScene(
   window.addEventListener('resize', resizeCanvas);
   redrawWhenExitLoads(render);
   restartRestTimer(performance.now());
-  applyRemoteSettings(remoteSettings);
+  extensions.start();
   updateSceneLabel();
   resizeCanvas();
   if (entranceStartedAt !== null) scheduleMotion();

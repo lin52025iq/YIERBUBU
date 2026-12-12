@@ -1,30 +1,28 @@
 import './petMenu.css';
-import type { Character } from './bearScene';
+import type { ActionCategory, Character, InstalledAction } from '@yierbubu/plugin-sdk';
 import { tauri, type PetPreferences } from './desktopApi';
 
 interface PetMenuState {
   paused: boolean;
   character: Character;
+  nextCharacterName: string | null;
   expandLeft?: boolean;
+  actions: InstalledAction[];
 }
 
-type MenuActionPayload = string | { interact: string };
-type CategoryId = 'eat' | 'drink' | 'do';
+type MenuActionPayload = string | { pluginAction: string };
+type CategoryId = ActionCategory;
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
 const rootMenu = document.querySelector<HTMLDivElement>('#menu-root')!;
 const interactTrigger = document.querySelector<HTMLButtonElement>('#interact-trigger')!;
 const interactMenu = document.querySelector<HTMLDivElement>('#submenu-interact')!;
+const categoryList = interactMenu.querySelector<HTMLElement>('.menu-scroll')!;
 const switchCharacter = document.querySelector<HTMLButtonElement>('#switch-character')!;
 const pause = document.querySelector<HTMLButtonElement>('#pause')!;
-const exclusiveInteract = document.querySelector<HTMLButtonElement>('#exclusive-interact')!;
 
-const categoryTriggers = [...interactMenu.querySelectorAll<HTMLButtonElement>('[data-category]')];
+let categoryTriggers: HTMLButtonElement[] = [];
 const categoryPanels = new Map<CategoryId, HTMLDivElement>();
-for (const panel of document.querySelectorAll<HTMLDivElement>('[data-category-panel]')) {
-  const id = panel.dataset.categoryPanel as CategoryId | undefined;
-  if (id) categoryPanels.set(id, panel);
-}
 
 const stageMargin = 5;
 const panelHeaderOffset = 5;
@@ -125,16 +123,71 @@ function scheduleCategorySwitch(category: CategoryId) {
   }, switchCategoryDelayMs);
 }
 
-function applyCharacter(character: Character) {
+function applyCharacter(character: Character, nextCharacterName: string | null) {
   document.documentElement.dataset.character = character;
-  switchCharacter.textContent = character === '布布' ? '让一二交班' : '让布布交班';
-  if (character === '布布') {
-    exclusiveInteract.textContent = '抠鼻屎';
-    exclusiveInteract.dataset.interact = 'nosePick';
-  } else {
-    exclusiveInteract.textContent = '补妆';
-    exclusiveInteract.dataset.interact = 'makeup';
+  switchCharacter.textContent = nextCharacterName ? `让${nextCharacterName}交班` : '切换角色';
+  switchCharacter.disabled = nextCharacterName === null;
+}
+
+function applyActions(actions: InstalledAction[]) {
+  closeSubmenus();
+  for (const panel of categoryPanels.values()) panel.remove();
+  categoryPanels.clear();
+  categoryTriggers = [];
+  categoryList.replaceChildren();
+  const groups = new Map<string, InstalledAction[]>();
+  for (const action of actions) {
+    const key = `${action.pluginId}/${action.category}`;
+    const items = groups.get(key) ?? [];
+    items.push(action);
+    groups.set(key, items);
   }
+  for (const [key, items] of groups) {
+    const label = items[0].groupLabel;
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'has-submenu';
+    trigger.dataset.category = key;
+    trigger.setAttribute('role', 'menuitem');
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-expanded', 'false');
+    const name = document.createElement('span');
+    name.textContent = label;
+    const arrow = document.createElement('span');
+    arrow.className = 'submenu-arrow';
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.textContent = '▸';
+    trigger.append(name, arrow);
+
+    const panel = document.createElement('div');
+    panel.className = 'menu-panel menu-level-3';
+    panel.dataset.categoryPanel = key;
+    panel.hidden = true;
+    panel.setAttribute('role', 'menu');
+    panel.setAttribute('aria-label', label);
+    panel.addEventListener('pointerenter', clearTimers);
+    const itemList = document.createElement('div');
+    itemList.className = 'menu-scroll';
+    panel.append(itemList);
+    for (const action of items) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'menuitem');
+      button.textContent = action.label;
+      button.addEventListener('click', () => dismiss({ pluginAction: action.commandId }));
+      itemList.append(button);
+    }
+    trigger.addEventListener('pointerenter', () => scheduleCategorySwitch(key));
+    trigger.addEventListener('click', event => {
+      openCategoryMenu(key);
+      if (event.detail === 0) menuItems(panel)[0]?.focus();
+    });
+    categoryTriggers.push(trigger);
+    categoryPanels.set(key, panel);
+    categoryList.append(trigger);
+    stage.append(panel);
+  }
+  interactTrigger.hidden = actions.length === 0;
 }
 
 function applyExpand(left: boolean) {
@@ -143,18 +196,22 @@ function applyExpand(left: boolean) {
 }
 
 let closing = false;
+let refreshRevision = 0;
 if (tauri) stage.style.visibility = 'hidden';
 
 async function refresh() {
   if (!tauri) return;
+  const revision = ++refreshRevision;
   try {
-    const { paused, character, expandLeft: left } = await tauri.core.invoke<PetMenuState>('pet_menu_state');
-    applyCharacter(character);
+    const { paused, character, nextCharacterName, expandLeft: left, actions } = await tauri.core.invoke<PetMenuState>('pet_menu_state');
+    if (revision !== refreshRevision) return;
+    applyCharacter(character, nextCharacterName);
+    applyActions(actions);
     if (left !== undefined) applyExpand(left);
     pause.textContent = paused ? '恢复键鼠响应' : '暂停键鼠响应';
     pause.dataset.action = paused ? 'resume' : 'pause';
   } finally {
-    stage.style.visibility = '';
+    if (revision === refreshRevision) stage.style.visibility = '';
   }
 }
 
@@ -189,30 +246,6 @@ interactMenu.addEventListener('pointerenter', () => {
   window.clearTimeout(closeTimer);
   closeTimer = undefined;
 });
-
-for (const trigger of categoryTriggers) {
-  const category = trigger.dataset.category as CategoryId | undefined;
-  if (!category) continue;
-  trigger.addEventListener('pointerenter', () => scheduleCategorySwitch(category));
-  trigger.addEventListener('click', event => {
-    openCategoryMenu(category);
-    if (event.detail === 0) {
-      const panel = categoryPanels.get(category);
-      if (panel) menuItems(panel)[0]?.focus();
-    }
-  });
-}
-
-for (const panel of categoryPanels.values()) {
-  panel.addEventListener('pointerenter', () => {
-    clearTimers();
-  });
-  for (const item of panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) {
-    item.addEventListener('click', () => {
-      if (item.dataset.interact) dismiss({ interact: item.dataset.interact });
-    });
-  }
-}
 
 document.addEventListener('pointerdown', event => {
   if (!(event.target instanceof Element) || !event.target.closest('[role="menu"]')) {
@@ -310,9 +343,8 @@ document.addEventListener('contextmenu', event => {
 });
 
 const currentWindow = tauri?.window.getCurrentWindow();
-void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
-  applyCharacter(payload.character);
-}).catch(console.error);
+void currentWindow?.listen('pet-character-selection', () => refresh()).catch(console.error);
+void currentWindow?.listen('pet-plugins', () => refresh()).catch(console.error);
 void currentWindow?.listen<boolean>('pet-menu-layout', ({ payload }) => {
   applyExpand(payload);
 }).catch(console.error);

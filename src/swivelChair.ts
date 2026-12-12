@@ -1,16 +1,5 @@
-export interface ChairMotion {
-  camera: DOMMatrix;
-  swivel: number;
-  headAlign: number;
-  scoop: number;
-  feet: readonly [number, number];
-  weightShift: number;
-  hipsForward: number;
-  tableReach: number;
-  seatBlend: number;
-  bodyScale: number;
-  desk: number;
-}
+import type { ChairMotion } from '@yierbubu/plugin-sdk';
+export type { ChairMotion } from '@yierbubu/plugin-sdk';
 
 const scale = 0.30;
 const ink = '#48241c';

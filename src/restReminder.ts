@@ -1,5 +1,5 @@
 import { scene } from './bearScene';
-import { smoothStep } from './drawUtils';
+import { smoothStep } from '@yierbubu/plugin-sdk/drawing';
 
 export const restReminderButtonDelayMs = 3_000;
 export const restReminderResponseMs = 60_000;

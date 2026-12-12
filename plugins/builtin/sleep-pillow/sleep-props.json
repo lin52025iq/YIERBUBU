@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "id": "sleep-pillow",
+      "when": "sleeping",
+      "anchor": "sleep_spot",
+      "layer": "behindWorkstation",
+      "characters": {
+        "yier": {
+          "dx": -3,
+          "dy": 0,
+          "scale": 100,
+          "rotationDeg": 0
+        },
+        "bubu": {
+          "dx": 1,
+          "dy": 0,
+          "scale": 100,
+          "rotationDeg": 0
+        }
+      },
+      "image": {
+        "src": "assets/sleep-pillow.png",
+        "width": 224,
+        "height": 60
+      }
+    }
+  ]
+}

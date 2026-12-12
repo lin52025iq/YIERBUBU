@@ -8,8 +8,13 @@
   <body>
     <main>
       <h1>桌宠设置</h1>
+      <nav class="settings-navigation" aria-label="设置面板">
+        <button type="button" id="show-general-settings" aria-pressed="true" aria-controls="general-settings-view">常规设置</button>
+        <button type="button" id="show-plugin-settings" aria-pressed="false" aria-controls="plugin-settings-view">插件管理</button>
+      </nav>
       <form id="settings">
         <fieldset id="settings-fields" disabled>
+          <div id="general-settings-view" class="settings-view">
           <section id="update-section" aria-labelledby="update-title">
             <h2 id="update-title">版本与更新</h2>
             <div class="switch-row">
@@ -28,13 +33,9 @@
           </section>
           <section aria-labelledby="appearance-title">
             <h2 id="appearance-title">外观</h2>
-            <fieldset class="choice-row">
-              <legend>角色</legend>
-              <div class="choices">
-                <label><input type="radio" name="character" value="一二"><span>一二</span></label>
-                <label><input type="radio" name="character" value="布布"><span>布布</span></label>
-              </div>
-            </fieldset>
+            <label class="switch-row" for="character-profile">角色
+              <select id="character-profile" disabled></select>
+            </label>
             <div class="range-row">
               <div class="range-heading">
                 <label for="pet-scale">尺寸</label>
@@ -100,41 +101,7 @@
             </div>
             <p id="linux-input-status" role="status" hidden></p>
           </section>
-          <section aria-labelledby="remote-title">
-            <h2 id="remote-title">远程陪伴</h2>
-            <label class="switch-row">开启远程陪伴<input type="checkbox" id="remote-enabled"></label>
-            <label class="remote-setting-field" for="remote-server">中继服务器地址</label>
-            <input class="remote-setting-input" type="text" id="remote-server" placeholder="wss://你的服务器/ws" autocomplete="off" spellcheck="false">
-            <label class="remote-setting-field" for="remote-invite">配对码</label>
-            <input class="remote-setting-input" type="text" id="remote-invite" autocomplete="off" spellcheck="false">
-            <div class="remote-setting-buttons">
-              <button type="button" id="remote-generate">生成配对码</button>
-              <button type="button" id="remote-save">保存联机设置</button>
-            </div>
-            <p>双方填写相同的服务器地址和配对码。请只把配对码发给伙伴。</p>
-            <label class="switch-row">
-              联机时显示
-              <select id="remote-display">
-                <option value="both">显示双方</option>
-                <option value="local">只显示自己</option>
-                <option value="remote">只显示对方</option>
-              </select>
-            </label>
-            <div class="range-row">
-              <div class="range-heading">
-                <label for="remote-character-gap">角色间距</label>
-                <output id="remote-character-gap-value" for="remote-character-gap" aria-live="off">默认</output>
-              </div>
-              <input type="range" id="remote-character-gap" min="-15" max="35" step="1" value="0"
-                aria-valuetext="默认" aria-describedby="remote-character-gap-hint">
-              <div class="range-limits" aria-hidden="true"><span>紧凑</span><span>宽松</span></div>
-              <p id="remote-character-gap-hint">仅在显示双方时生效。</p>
-            </div>
-            <label class="switch-row">显示伙伴状态<input type="checkbox" id="remote-badge" checked></label>
-            <label class="switch-row">免打扰<input type="checkbox" id="remote-dnd"></label>
-            <p id="remote-status" role="status">未连接</p>
-            <p id="remote-save-feedback" role="status" hidden></p>
-          </section>
+          <div id="plugin-settings-shortcuts"></div>
           <section aria-labelledby="rest-reminder-title">
             <h2 id="rest-reminder-title">休息提醒</h2>
             <label class="switch-row">开启休息提醒<input type="checkbox" id="rest-reminder-enabled"></label>
@@ -156,9 +123,56 @@
             </fieldset>
             <p id="rest-reminder-rule">转椅摸鱼或偷偷玩手机时，重新计时。</p>
           </section>
+          </div>
+          <div id="plugin-settings-view" class="settings-view" hidden>
+            <div id="plugin-list-view" class="settings-view">
+              <section aria-labelledby="plugin-manager-title">
+                <header class="plugin-list-header">
+                  <h2 id="plugin-manager-title">本机插件</h2>
+                  <button type="button" id="plugin-import">从安装包安装</button>
+                  <input type="file" id="plugin-file" accept=".yierplugin" hidden>
+                </header>
+                <ul id="plugin-installed" class="plugin-list"></ul>
+                <p id="plugin-feedback" class="plugin-feedback" role="status" hidden></p>
+              </section>
+              <section aria-labelledby="plugin-catalog-title">
+                <header class="plugin-list-header">
+                  <h2 id="plugin-catalog-title">在线目录</h2>
+                  <button type="button" id="plugin-catalog-refresh">获取列表</button>
+                </header>
+                <ul id="plugin-catalog" class="plugin-list"></ul>
+                <div class="plugin-actions" id="plugin-catalog-pagination" hidden>
+                  <button type="button" id="plugin-catalog-prev">上一页</button>
+                  <button type="button" id="plugin-catalog-next">下一页</button>
+                </div>
+                <p id="plugin-catalog-feedback" class="plugin-feedback" role="status" hidden></p>
+              </section>
+            </div>
+            <section id="plugin-detail-view" aria-labelledby="plugin-detail-title" hidden>
+              <header class="plugin-detail-header">
+                <button type="button" id="plugin-back" aria-controls="plugin-list-view">返回插件列表</button>
+              </header>
+              <h2 id="plugin-detail-title"></h2>
+              <p id="plugin-detail-description" hidden></p>
+              <dl id="plugin-detail-metadata" class="plugin-metadata"></dl>
+              <div id="plugin-detail-actions" class="plugin-actions"></div>
+              <p id="plugin-detail-feedback" class="plugin-feedback" role="status" hidden></p>
+              <div id="plugin-settings-content"></div>
+            </section>
+          </div>
         </fieldset>
         <p role="status" id="settings-status" hidden></p>
       </form>
+      <dialog id="plugin-uninstall-dialog" aria-labelledby="plugin-uninstall-title">
+        <form method="dialog">
+          <h2 id="plugin-uninstall-title">卸载插件</h2>
+          <p id="plugin-uninstall-description"></p>
+          <div class="dialog-actions">
+            <button value="cancel" autofocus>取消</button>
+            <button value="uninstall">卸载</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="game-mode-dialog" aria-labelledby="game-mode-title" aria-describedby="game-mode-description">
         <form method="dialog">
           <h2 id="game-mode-title">是否重启 YIERBUBU 进入游戏模式？</h2>

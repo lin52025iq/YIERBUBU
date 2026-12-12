@@ -1,0 +1,10 @@
+**
+!package.json
+!package-lock.json
+!relay/
+!relay/server.mjs
+!plugins/
+!plugins/builtin/
+!plugins/builtin/remote-companion/
+!plugins/builtin/remote-companion/src/
+!plugins/builtin/remote-companion/src/protocol.ts

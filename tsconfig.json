@@ -4,7 +4,10 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "strict": true,
-    "noEmit": true
+    "resolveJsonModule": true,
+    "noEmit": true,
+    "paths": { "@yierbubu/plugin-sdk": ["./packages/plugin-sdk/src/index.ts"],
+      "@yierbubu/plugin-sdk/drawing": ["./packages/plugin-sdk/src/drawing.ts"] }
   },
   "include": ["src"]
 }

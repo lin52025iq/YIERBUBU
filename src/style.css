@@ -342,6 +342,13 @@ h1 {
   gap: 2px;
 }
 
+#remote-menu-status {
+  margin: 0 0 2px;
+  padding: 4px 5px 6px;
+  border-bottom: 1px solid #cdbfb4;
+  overflow-wrap: anywhere;
+}
+
 #remote-tools button, #remote-message {
   min-width: 0;
   padding: 3px 5px;

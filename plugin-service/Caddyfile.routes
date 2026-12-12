@@ -1,0 +1,12 @@
+# 在 pets.lin52025i.top 现有站点块内 import 本文件。
+@pet_plugins path /plugins/health /plugins/admin /plugins/admin.css /plugins/admin.js /api/v1/plugins /api/v1/plugins/* /api/v1/admin/plugins /api/v1/admin/plugins/*
+handle @pet_plugins {
+	reverse_proxy yierbubu-plugin-service:8788
+}
+
+@pet_companion path /ws /companion/ws /companion/config.json /companion/health
+handle @pet_companion {
+	reverse_proxy yierbubu-companion:8787 {
+		header_up X-Real-IP {remote_host}
+	}
+}

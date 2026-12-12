@@ -1,5 +1,5 @@
 import type { Character } from './bearScene';
-import { mix } from './drawUtils';
+import { mix } from '@yierbubu/plugin-sdk/drawing';
 import type { ChairMotion } from './swivelChair';
 
 const scale = 0.30;

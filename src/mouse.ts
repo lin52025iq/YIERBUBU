@@ -1,4 +1,4 @@
-import { clamp, mix, smoothStep } from './drawUtils';
+import { clamp, mix, smoothStep } from '@yierbubu/plugin-sdk/drawing';
 import { defaultKeyboardLayout, keyboardDepthAngle, type KeyboardLayout } from './keyboard';
 
 export interface MousePosition {

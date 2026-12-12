@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light dark;
+  font: 15px/1.5 system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  color: CanvasText;
+  background: Canvas;
+}
+
+main {
+  max-width: 46rem;
+  margin: auto;
+  padding: 1.5rem 1rem;
+}
+
+h1 { font-size: 1.6rem; }
+h2 { font-size: 1.15rem; }
+p { overflow-wrap: anywhere; }
+
+.actions, .heading, .version-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+.heading, .version-row { justify-content: space-between; }
+.version-row > div { flex: 1 1 16rem; }
+.actions { margin: .5rem 0; }
+
+section, #login {
+  padding: 1rem;
+  margin: 1rem 0;
+  border: 1px solid GrayText;
+  border-radius: .5rem;
+}
+
+button, input { font: inherit; }
+button { padding: .3rem .7rem; }
+input { max-width: 100%; box-sizing: border-box; }
+#token { width: min(100%, 24rem); }
+#versions { padding: 0; list-style: none; }
+#versions li { border-top: 1px solid GrayText; padding: .65rem 0; }
+.version-meta { color: GrayText; margin: .15rem 0; }
+#feedback:empty, [hidden] { display: none; }

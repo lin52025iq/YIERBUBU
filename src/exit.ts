@@ -1,5 +1,5 @@
 import { bearToScene, drawBearScene, drawWorkstation, ink, type Character, type Workstation } from './bearScene';
-import { clamp, easeOutCubic, smoothStep } from './drawUtils';
+import { clamp, easeOutCubic, smoothStep } from '@yierbubu/plugin-sdk/drawing';
 import { drawKeyboard } from './keyboard';
 import { drawMouse } from './mouse';
 

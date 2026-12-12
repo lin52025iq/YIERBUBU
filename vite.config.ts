@@ -1,6 +1,13 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      '@yierbubu/plugin-sdk/drawing': fileURLToPath(new URL('./packages/plugin-sdk/src/drawing.ts', import.meta.url)),
+      '@yierbubu/plugin-sdk': fileURLToPath(new URL('./packages/plugin-sdk/src/index.ts', import.meta.url)),
+    },
+  },
   build: {
     outDir: 'dist/frontend',
     rollupOptions: {

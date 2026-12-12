@@ -1,5 +1,5 @@
 import type { Character, HeadHitArea } from './bearScene';
-import { mix } from './drawUtils';
+import { mix } from '@yierbubu/plugin-sdk/drawing';
 
 export const fishingFrameMs = 90;
 export const fishingEntryFrame = 8;

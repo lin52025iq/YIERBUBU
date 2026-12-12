@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>插件发布管理 · YIERBUBU</title>
+  <link rel="stylesheet" href="/plugins/admin.css">
+  <script type="module" src="/plugins/admin.js"></script>
+</head>
+<body>
+  <main>
+    <h1>插件发布管理</h1>
+    <form id="login">
+      <label for="token">管理员令牌</label>
+      <div class="actions">
+        <input id="token" type="password" autocomplete="off" required minlength="32" maxlength="256">
+        <button>连接</button>
+      </div>
+    </form>
+    <p id="feedback" role="status"></p>
+    <div id="management" hidden>
+      <section aria-labelledby="upload-title">
+        <div class="heading">
+          <h2 id="upload-title">上传插件</h2>
+          <button type="button" id="logout">退出管理</button>
+        </div>
+        <form id="upload" class="actions">
+          <input id="package-file" type="file" accept=".yierplugin" required aria-label="插件安装包">
+          <button>上传草稿</button>
+        </form>
+      </section>
+      <section aria-labelledby="versions-title">
+        <div class="heading">
+          <h2 id="versions-title">插件版本</h2>
+          <button type="button" id="refresh">刷新列表</button>
+        </div>
+        <ul id="versions"></ul>
+        <div class="actions" id="paging" hidden>
+          <button type="button" id="previous">上一页</button>
+          <button type="button" id="next">下一页</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

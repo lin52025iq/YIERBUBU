@@ -2,9 +2,9 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
-  actionCooldown, defaultBubbleDuration, gestureFrame, gestureTimeoutMs, isAction, maxMessageBytes, message,
+  actionCooldown, connectionUrl, defaultBubbleDuration, gestureFrame, gestureTimeoutMs, isAction, maxMessageBytes, message,
   readMessage, roomIdPattern, secretPattern, snapshot, validBubble,
-} from '../src/remote/protocol.ts';
+} from '../plugins/builtin/remote-companion/src/protocol.ts';
 
 const rooms = new Map();
 const byAddress = new Map();
@@ -13,9 +13,24 @@ const timeoutMs = 15_000;
 const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? '8787');
 const keyHash = key => createHash('sha256').update(key).digest();
+const publicServerUrl = process.env.YIERBUBU_COMPANION_PUBLIC_WSS;
+const normalizedPublicUrl = publicServerUrl ? connectionUrl(publicServerUrl) : null;
+if (publicServerUrl && !normalizedPublicUrl?.startsWith('wss:')) {
+  throw new Error('YIERBUBU_COMPANION_PUBLIC_WSS 必须是有效的 WSS 地址。');
+}
 const server = createServer((request, response) => {
-  response.writeHead(request.url === '/health' ? 200 : 404, { 'Content-Type': 'text/plain' });
-  response.end(request.url === '/health' ? 'ok' : 'not found');
+  if (request.method === 'GET' && request.url === '/companion/config.json' && normalizedPublicUrl) {
+    response.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=60',
+      'Access-Control-Allow-Origin': '*',
+    });
+    response.end(JSON.stringify({ schemaVersion: 1, serverUrl: normalizedPublicUrl }));
+    return;
+  }
+  const healthy = request.method === 'GET' && ['/health', '/companion/health'].includes(request.url);
+  response.writeHead(healthy ? 200 : 404, { 'Content-Type': 'text/plain' });
+  response.end(healthy ? 'ok' : 'not found');
 });
 const wss = new WebSocketServer({ noServer: true, maxPayload: maxMessageBytes, perMessageDeflate: false });
 
@@ -38,7 +53,7 @@ function limit(history, now, interval, maximum) {
 }
 
 server.on('upgrade', (request, socket, head) => {
-  if (request.url !== '/ws' || wss.clients.size >= 1024) {
+  if (!['/ws', '/companion/ws'].includes(request.url) || wss.clients.size >= 1024) {
     socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
     return;
   }
@@ -109,13 +124,21 @@ wss.on('connection', (socket, address) => {
       const replaced = room.peers.get(clientId);
       if (!replaced && room.peers.size >= 2) return rejectJoin('ROOM_FULL', msgId);
       clearTimeout(joinTimeout);
-      membership = { roomId, clientId, room, socket, gestures: payload.gestures === true, state: { activity: 'idle', intensity: 'low', characterId, dnd } };
+      membership = { roomId, clientId, room, socket, gestures: payload.gestures === true, restState: payload.restState === true,
+        actionPlayback: payload.actionPlayback === true,
+        state: { activity: 'idle', intensity: 'low', characterId, dnd } };
       room.peers.set(clientId, membership);
       replaced?.socket.close(4002);
       lastSeenAt = now;
       const other = peer();
-      send(socket, 'joined', { peer: other?.state ?? null, gestures: other?.gestures === true }, msgId);
-      send(other?.socket, 'peer_joined', { peer: membership.state, gestures: membership.gestures });
+      send(socket, 'joined', {
+        peer: other?.state ?? null, gestures: other?.gestures === true, restState: other?.restState === true,
+        actionPlayback: other?.actionPlayback === true,
+      }, msgId);
+      send(other?.socket, 'peer_joined', {
+        peer: membership.state, gestures: membership.gestures, restState: membership.restState,
+        actionPlayback: membership.actionPlayback,
+      });
       return;
     }
     // 旧连接的迟到消息与关闭事件不得操作替换后的会话。

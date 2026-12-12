@@ -1,0 +1,44 @@
+services:
+  plugin-service:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      YIERBUBU_PLUGIN_ADMIN_TOKEN: ${YIERBUBU_PLUGIN_ADMIN_TOKEN:?请设置插件发布令牌}
+    volumes:
+      - catalog:/data
+    networks:
+      caddy:
+        aliases: [yierbubu-plugin-service]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8788/plugins/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  companion:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TRUST_PROXY: "1"
+      YIERBUBU_COMPANION_PUBLIC_WSS: ${YIERBUBU_COMPANION_PUBLIC_WSS:-wss://pets.lin52025i.top/ws}
+    networks:
+      caddy:
+        aliases: [yierbubu-companion]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/companion/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  catalog:
+networks:
+  caddy:
+    external: true
+    name: caddy_default

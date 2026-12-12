@@ -1,8 +1,8 @@
 import {
-  bearToScene, colors, drawBearScene, drawSceneChair, drawWorkstation,
+  bearToScene, characterPalette, drawBearScene, drawSceneChair, drawWorkstation,
   ink, outlineWidth, smile, type Character, type HeadHitArea, type Workstation,
 } from './bearScene';
-import { clamp, easeOutBack, easeOutCubic, mix, oval, smoothStep } from './drawUtils';
+import { clamp, easeOutBack, easeOutCubic, mix, oval, smoothStep } from '@yierbubu/plugin-sdk/drawing';
 
 export interface CheekPinchMotion {
   x: number;
@@ -191,7 +191,7 @@ function drawBubuRightEar(
   ctx.ellipse(0, 0, rx, ry, 0, startAngle, endAngle, false);
   ctx.quadraticCurveTo(0, ry * 0.68, -rx * Math.cos(topHook), ry * Math.sin(topHook));
   ctx.closePath();
-  ctx.fillStyle = colors.布布.fur;
+  ctx.fillStyle = characterPalette(ctx, '布布').fur;
   ctx.fill();
 
   // 2. 开放式马蹄外轮廓描边（两端圆帽随转头自然探过头顶边界线）
@@ -434,7 +434,7 @@ function buildSeatedBody(
 function drawBubuLeftEar(ctx: CanvasRenderingContext2D, x: number, y: number, tilt: number, scale: number): void {
   ctx.fillStyle = ink;
   oval(ctx, x, y, 16 * scale, 16.5 * scale, tilt);
-  ctx.fillStyle = colors.布布.fur;
+  ctx.fillStyle = characterPalette(ctx, '布布').fur;
   oval(ctx, x, y, earFurRadiusX * scale, earFurRadiusY * scale, tilt);
   ctx.fillStyle = ink;
   oval(ctx, x, y + 1 * scale, 9.5 * scale, 10 * scale, tilt);
@@ -620,7 +620,7 @@ export function drawCheekPinchFrame(
   const bodyMatrix = bearToScene.translate(torsoDx, torsoDy);
   ctx.save();
   ctx.transform(bodyMatrix.a, bodyMatrix.b, bodyMatrix.c, bodyMatrix.d, bodyMatrix.e, bodyMatrix.f);
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.strokeStyle = ink;
   ctx.lineWidth = outlineWidth;
   ctx.lineCap = 'round';
@@ -694,7 +694,7 @@ export function drawCheekPinchFrame(
     oval(ctx, leftEarPt.x, leftEarPt.y, 15.2 * leftEarScale, 15.8 * leftEarScale, leftEarTilt);
   }
 
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.fill(head.outline);
 
   // 先确定受牵拉后的右眼锚点，再以恒定间距锚定右腮红与嘴巴（与原版实测完全一致：右眼–嘴巴与右眼–右腮红间距恒定！）。
@@ -745,7 +745,7 @@ export function drawCheekPinchFrame(
   // 双腮红：左腮红随左脸颊滑出，右腮红按恒定偏移紧跟右眼。
   ctx.save();
   ctx.clip(head.outline);
-  ctx.fillStyle = colors[character].blush;
+  ctx.fillStyle = characterPalette(ctx, character).blush;
   const lBlush = warp.point(56.5, 128);
   const lBlushStretch = 1 + 0.16 * warp.stretchRatio - 0.10 * warp.pushRatio;
   const blushRot = clamp(0.18 * warp.stretchRatio + 0.35 * warp.liftRatio - 0.18, -0.45, 0.55);

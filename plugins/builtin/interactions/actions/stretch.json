@@ -1,0 +1,23 @@
+{
+  "id": "stretch",
+  "label": "伸懒腰",
+  "category": "do",
+  "durationMs": 4660,
+  "idleWeight": 2,
+  "statusText": "正在伸懒腰",
+  "order": 5,
+  "motion": {
+    "renderer": "stretch",
+    "tracks": {
+      "artwork.frame": [[0,null,"step"],[641,0,"step"],[1150,1,"step"],[1240,2,"step"],[1330,3,"step"],[1420,4,"step"],[1510,5,"step"],[1600,6,"step"],[1690,7,"step"],[1780,8,"step"],[1870,9,"step"],[1960,10,"step"],[2050,11,"step"],[2140,12,"step"],[2230,13,"step"],[2320,14,"step"],[2410,15,"step"],[2500,16,"step"],[2590,17,"step"],[2680,18,"step"],[2770,19,"step"],[2860,20,"step"],[2950,21,"step"],[3040,22,"step"],[3130,23,"step"],[3220,24,"step"],[3310,25,"step"],[3400,26,"step"],[3490,27,"step"],[3580,28,"step"],[4300,null,"step"]],
+      "artwork.progress": [[0,null,"step"],[641,0.002381],[1060,1],[3940,1],[4299,0.0027778,"step"],[4300,null,"step"]],
+      "artwork.returning": [[0,null,"step"],[641,false,"step"],[3940,true,"step"],[4300,null,"step"]],
+      "chairMs": [[0,0],[540,540],[4120,540],[4660,0]]
+    },
+    "bubu": {
+      "artwork.frame": [[0,null,"step"],[641,0,"step"],[1160,1,"step"],[1260,2,"step"],[1360,3,"step"],[1460,4,"step"],[1560,5,"step"],[1660,6,"step"],[1760,7,"step"],[1860,8,"step"],[1960,9,"step"],[2060,10,"step"],[2160,11,"step"],[2260,12,"step"],[2360,13,"step"],[2460,14,"step"],[2560,15,"step"],[2660,16,"step"],[2760,17,"step"],[2860,18,"step"],[2960,19,"step"],[3060,20,"step"],[3160,21,"step"],[3260,22,"step"],[3360,23,"step"],[3460,24,"step"],[3560,25,"step"],[3660,26,"step"],[3760,27,"step"],[3860,28,"step"],[4320,null,"step"]],
+      "artwork.progress": [[0,null,"step"],[641,0.002381],[1060,1],[3960,1],[4319,0.0027778,"step"],[4320,null,"step"]],
+      "artwork.returning": [[0,null,"step"],[641,false,"step"],[3960,true,"step"],[4320,null,"step"]]
+    }
+  }
+}

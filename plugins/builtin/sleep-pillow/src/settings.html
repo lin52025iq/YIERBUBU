@@ -1,0 +1,24 @@
+<div id="pillow-settings" class="plugin-settings-panel" role="group" aria-labelledby="pillow-title" hidden>
+  <h3 id="pillow-title">枕头设置</h3>
+  <fieldset id="pillow-controls" disabled>
+    <label class="switch-row">预览角色
+      <select id="pillow-character">
+        <option value="yier">一二</option>
+        <option value="bubu">布布</option>
+      </select>
+    </label>
+    <label class="switch-row">为此角色启用枕头<input type="checkbox" id="pillow-enabled"></label>
+    <canvas id="pillow-preview" width="600" height="350" role="img" aria-label="当前角色打盹预览"></canvas>
+    <div class="pillow-adjustments">
+      <label>水平偏移<input type="number" id="pillow-dx" min="-80" max="80" step="1" value="0"></label>
+      <label>垂直偏移<input type="number" id="pillow-dy" min="-60" max="60" step="1" value="0"></label>
+      <label>缩放（%）<input type="number" id="pillow-scale" min="50" max="150" step="1" value="100"></label>
+      <label>旋转（°）<input type="number" id="pillow-rotationDeg" min="-45" max="45" step="1" value="0"></label>
+    </div>
+    <div class="remote-setting-buttons">
+      <button type="button" id="pillow-reset">复位微调</button>
+      <button type="button" id="pillow-save" disabled>保存枕头设置</button>
+    </div>
+  </fieldset>
+  <p id="pillow-feedback" role="status" hidden></p>
+</div>

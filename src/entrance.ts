@@ -1,8 +1,8 @@
 import {
-  bearToScene, bubuHead, bubuHeadStrokeClip, bubuHeadWhileRubbing, collar, colors, drawSceneChair, ink, outlineWidth,
+  bearToScene, bubuHead, bubuHeadStrokeClip, bubuHeadWhileRubbing, collar, characterPalette, drawSceneChair, ink, outlineWidth,
   smile, drawWorkstation, type Character, type Workstation,
 } from './bearScene';
-import { bell, clamp, clipAboveKeyboard, easeInCubic, easeOutBack, easeOutCubic, mix, oval, smoothStep } from './drawUtils';
+import { bell, clamp, clipAboveKeyboard, easeInCubic, easeOutBack, easeOutCubic, mix, oval, smoothStep } from '@yierbubu/plugin-sdk/drawing';
 
 // 还原 681.gif（一二）与 682.gif（布布）的 24 帧「粗现」节奏（0–2300ms），
 // 再在 2300–3000ms 平滑过渡到正常 3/4 坐姿待机。
@@ -21,7 +21,7 @@ function drawBubuEar(
   ctx.scale(squashX, squashY);
   ctx.fillStyle = ink;
   oval(ctx, 0, 0, 16, 16.5);
-  ctx.fillStyle = colors.布布.fur;
+  ctx.fillStyle = characterPalette(ctx, '布布').fur;
   oval(ctx, 0, 0, 13, 13.5);
   ctx.fillStyle = ink;
   oval(ctx, 0, 1, 9.5, 10);
@@ -46,7 +46,7 @@ function drawRestingTorsoAndPaw(ctx: CanvasRenderingContext2D, character: Charac
   const bodies: Path2D[] = [];
   ctx.save();
   ctx.globalAlpha *= alpha;
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.strokeStyle = ink;
   ctx.lineWidth = outlineWidth;
   ctx.lineCap = 'round';
@@ -103,7 +103,7 @@ function drawRimPaws(ctx: CanvasRenderingContext2D, character: Character, pawLif
   ctx.globalAlpha *= alpha;
   ctx.transform(bearToScene.a, bearToScene.b, bearToScene.c, bearToScene.d, bearToScene.e, bearToScene.f);
 
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.strokeStyle = ink;
   ctx.lineWidth = 3.3;
   ctx.lineCap = 'round';
@@ -373,7 +373,7 @@ export function drawEntrance(
   ctx.save();
   if (pose.clipBehindDesk) clipAboveKeyboard(ctx, -0.5);
   ctx.transform(bearToScene.a, bearToScene.b, bearToScene.c, bearToScene.d, bearToScene.e, bearToScene.f);
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.strokeStyle = ink;
   ctx.lineWidth = outlineWidth;
   ctx.lineCap = 'round';
@@ -460,12 +460,12 @@ export function drawEntrance(
     }
   }
 
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.fill(paths.outline);
 
   ctx.save();
   ctx.clip(paths.outline);
-  ctx.fillStyle = colors[character].blush;
+  ctx.fillStyle = characterPalette(ctx, character).blush;
   oval(
     ctx,
     mix(72.5, 56.5, pose.sideMix),

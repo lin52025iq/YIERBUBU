@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "groups": [
+    {
+      "id": "eat",
+      "label": "吃点啥"
+    },
+    {
+      "id": "drink",
+      "label": "喝点啥"
+    },
+    {
+      "id": "do",
+      "label": "做点啥"
+    }
+  ]
+}

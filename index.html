@@ -34,7 +34,8 @@
           <button id="rest-reminder-acknowledge" type="button" hidden><span class="visually-hidden">点我伸懒腰</span></button>
         </div>
         <div id="remote-tools" hidden>
-          <div id="remote-menu" hidden tabindex="-1" aria-label="远程互动">
+          <div id="remote-menu" hidden tabindex="-1" role="group" aria-label="远程互动" aria-describedby="remote-menu-status">
+            <p id="remote-menu-status"></p>
             <button type="button" data-action="drink_boba">送珍珠奶茶</button>
             <button type="button" data-action="eat_noodles">送泡面</button>
             <button type="button" data-action="stretch">邀请一起休息</button>

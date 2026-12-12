@@ -2,18 +2,23 @@
 
 use tauri::Manager;
 
+mod appearance;
 mod desktop;
-#[cfg(target_os = "linux")]
-mod linux_presentation;
 #[cfg(target_os = "macos")]
 mod dock_menu;
 #[cfg(windows)]
 mod game_mode;
-#[cfg(windows)]
-mod windows_autostart;
+#[cfg(target_os = "linux")]
+mod linux_presentation;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod pet_input;
+mod plugins;
+#[path = "../../plugins/builtin/remote-companion/src/native.rs"]
+mod remote_companion;
+mod sleep_props;
 mod updater;
+#[cfg(windows)]
+mod windows_autostart;
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -76,7 +81,19 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             desktop::get_pet_settings,
+            appearance::get_appearance,
+            appearance::save_pillow,
+            plugins::get_sleep_props,
+            plugins::get_sleep_prop_png,
+            plugins::list_plugins,
+            plugins::list_plugin_actions,
+            plugins::get_action_image,
+            plugins::get_plugin_config,
+            plugins::change_plugin,
+            plugins::install_plugin_file,
             desktop::set_pet_preference,
+            desktop::get_character_selection,
+            desktop::select_character_profile,
             desktop::set_autostart,
             desktop::set_remote_settings,
             desktop::set_remote_display_mode,

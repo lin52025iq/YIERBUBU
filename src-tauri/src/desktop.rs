@@ -7,6 +7,8 @@ use std::sync::{
 };
 
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use tauri::menu::SubmenuBuilder;
 use tauri::{
     async_runtime::{self, JoinHandle},
     App, AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State, WebviewWindow,
@@ -17,17 +19,18 @@ use tauri::{
     menu::{MenuBuilder, MenuItem},
     tray::TrayIcon,
 };
-#[cfg(target_os = "linux")]
-use tauri::menu::SubmenuBuilder;
 #[cfg(not(windows))]
 use tauri_plugin_autostart::ManagerExt;
 
 #[cfg(target_os = "macos")]
 use crate::pet_input::macos::{self, InputStatus};
 
+use crate::remote_companion::{
+    read_remote_settings, valid_status, RemoteDisplayMode, RemoteSettings,
+};
+
 const SCALE_RANGE: std::ops::RangeInclusive<u16> = 25..=150;
 const OPACITY_RANGE: std::ops::RangeInclusive<u16> = 10..=100;
-const CHARACTER_GAP_RANGE: std::ops::RangeInclusive<i16> = -15..=35;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const PASS_THROUGH_POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[cfg(any(windows, target_os = "macos"))]
@@ -44,8 +47,8 @@ pub enum Character {
     布布,
 }
 
+#[cfg(test)]
 impl Character {
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     fn other(self) -> Self {
         match self {
             Self::一二 => Self::布布,
@@ -157,6 +160,9 @@ struct Position {
 #[serde(default)]
 struct SavedSettings {
     preferences: Preferences,
+    // 角色插件身份与既有渲染模板分开存储。旧配置仍只有 preferences.character。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    character_profile_id: Option<String>,
     #[serde(default, deserialize_with = "read_remote_settings")]
     remote: RemoteSettings,
     position: Option<Position>,
@@ -168,120 +174,11 @@ struct SavedSettings {
     macos_over_fullscreen: bool,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RemoteDisplayMode {
-    Both,
-    Local,
-    Remote,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RemoteSettings {
-    enabled: bool,
-    server_url: String,
-    room_id: String,
-    room_key: String,
-    client_id: String,
-    dnd: bool,
-    show_remote_badge: bool,
-    show_remote: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    display_mode: Option<RemoteDisplayMode>,
-    character_gap_percent: i16,
-}
-
-impl Default for RemoteSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            server_url: String::new(),
-            room_id: String::new(),
-            room_key: String::new(),
-            client_id: String::new(),
-            dnd: false,
-            show_remote_badge: true,
-            show_remote: true,
-            display_mode: None,
-            character_gap_percent: 0,
-        }
-    }
-}
-
-impl RemoteSettings {
-    fn shows_both(&self) -> bool {
-        // 沿用旧版的显示伙伴开关，未开启联机时窗口保持单角色尺寸。
-        self.enabled
-            && self
-                .display_mode
-                .map_or(self.show_remote, |mode| mode == RemoteDisplayMode::Both)
-    }
-
-    fn window_width_percent(&self) -> i16 {
-        if self.shows_both() {
-            200 + self.character_gap_percent
-        } else {
-            100
-        }
-    }
-
-    fn valid(&self) -> bool {
-        fn token(value: &str, min: usize, max: usize) -> bool {
-            (min..=max).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        }
-        if self.server_url.len() > 2048
-            || self.room_id.len() > 64
-            || self.room_key.len() > 128
-            || self.client_id.len() > 128
-        {
-            return false;
-        }
-        if !self.enabled {
-            return true;
-        }
-        let Ok(url) = tauri::Url::parse(&self.server_url) else {
-            return false;
-        };
-        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        (url.scheme() == "wss" || (url.scheme() == "ws" && loopback))
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && token(&self.room_id, 8, 64)
-            && token(&self.room_key, 16, 128)
-            && token(&self.client_id, 16, 128)
-    }
-}
-
-fn read_remote_settings<'de, D>(deserializer: D) -> Result<RemoteSettings, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    // 远程配置损坏时仅重置联机设置，保留旧版角色、位置和透明度。
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value::<RemoteSettings>(value)
-        .ok()
-        .filter(RemoteSettings::valid)
-        .map(|mut remote| {
-            remote.character_gap_percent = remote.character_gap_percent.clamp(
-                *CHARACTER_GAP_RANGE.start(),
-                *CHARACTER_GAP_RANGE.end(),
-            );
-            remote
-        })
-        .unwrap_or_default())
-}
-
 struct SettingsFile {
     path: PathBuf,
     saved: SavedSettings,
     pending_save: Option<JoinHandle<()>>,
+    companion_available: bool,
 }
 
 impl SettingsFile {
@@ -311,6 +208,24 @@ impl SettingsFile {
             path,
             saved,
             pending_save: None,
+            companion_available: false,
+        }
+    }
+
+    // 插件停用时屏蔽联机配置，保存的数据用于将来重新启用。
+    fn effective_remote(&self) -> RemoteSettings {
+        if self.companion_available {
+            self.saved.remote.clone()
+        } else {
+            RemoteSettings::default()
+        }
+    }
+
+    fn remote_width_percent(&self) -> i16 {
+        if self.companion_available {
+            self.saved.remote.window_width_percent()
+        } else {
+            100
         }
     }
 
@@ -349,8 +264,6 @@ pub struct Desktop {
     pet_menu_expand_left: AtomicBool,
     #[cfg(any(windows, target_os = "macos"))]
     pet_menu_focused: AtomicBool,
-    #[cfg(target_os = "linux")]
-    context_menu: OnceLock<ContextMenu>,
     #[cfg(windows)]
     always_on_top: AtomicBool,
     #[cfg(windows)]
@@ -363,7 +276,7 @@ impl Desktop {
     fn size(&self, scale: u16) -> LogicalSize<f64> {
         let factor = f64::from(scale) / 100.0;
         let file = self.file.lock().unwrap();
-        let width_factor = f64::from(file.saved.remote.window_width_percent()) / 100.0;
+        let width_factor = f64::from(file.remote_width_percent()) / 100.0;
         LogicalSize::new(
             self.base_size.width * factor * width_factor,
             self.base_size.height * factor,
@@ -392,7 +305,12 @@ impl Desktop {
     }
 
     pub fn ignored_update_version(&self) -> Option<String> {
-        self.file.lock().unwrap().saved.ignored_update_version.clone()
+        self.file
+            .lock()
+            .unwrap()
+            .saved
+            .ignored_update_version
+            .clone()
     }
 
     pub fn set_ignored_update_version(&self, version: Option<String>) -> Result<(), String> {
@@ -413,7 +331,7 @@ impl Desktop {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 fn switch_character_label(character: Character) -> &'static str {
     match character {
         Character::一二 => "让布布交班",
@@ -421,7 +339,7 @@ fn switch_character_label(character: Character) -> &'static str {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 fn exclusive_interact_label(character: Character) -> &'static str {
     match character {
         Character::一二 => "补妆",
@@ -477,7 +395,11 @@ pub struct PetSettings {
 }
 
 #[tauri::command]
-pub fn get_pet_settings(app: AppHandle, desktop: State<'_, Desktop>) -> PetSettings {
+pub fn get_pet_settings(
+    app: AppHandle,
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+) -> PetSettings {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let pass_through_cursor = app
         .get_webview_window("main")
@@ -491,10 +413,16 @@ pub fn get_pet_settings(app: AppHandle, desktop: State<'_, Desktop>) -> PetSetti
     };
     #[cfg(target_os = "macos")]
     let over_fullscreen = desktop.file.lock().unwrap().saved.macos_over_fullscreen;
-    let (preferences, remote) = {
+    let (mut preferences, remote) = {
         let file = desktop.file.lock().unwrap();
-        (file.saved.preferences, file.saved.remote.clone())
+        let remote = if window.label() == "settings" {
+            file.saved.remote.clone()
+        } else {
+            file.effective_remote()
+        };
+        (file.saved.preferences, remote)
     };
+    preferences.character = character_selection(&desktop).active.renderer;
     PetSettings {
         app_version: app.package_info().version.to_string(),
         preferences,
@@ -527,19 +455,13 @@ pub fn get_pet_settings(app: AppHandle, desktop: State<'_, Desktop>) -> PetSetti
 pub fn set_remote_settings(
     app: AppHandle,
     desktop: State<'_, Desktop>,
-    mut remote: RemoteSettings,
+    remote: RemoteSettings,
 ) -> Result<(), String> {
     if !remote.valid() {
         return Err("请检查服务器地址和配对码".into());
     }
     update_remote_settings(&app, &desktop, false, |current| {
-        // 保存配对表单或切换免打扰时，保留独立保存的显示偏好。
-        remote.character_gap_percent = current.character_gap_percent;
-        if current.display_mode.is_some() {
-            remote.display_mode = current.display_mode;
-            remote.show_remote = current.show_remote;
-        }
-        remote
+        remote.with_saved_display(current)
     })
 }
 
@@ -549,10 +471,8 @@ pub fn set_remote_display_mode(
     desktop: State<'_, Desktop>,
     mode: RemoteDisplayMode,
 ) -> Result<(), String> {
-    update_remote_settings(&app, &desktop, false, |current| RemoteSettings {
-        display_mode: Some(mode),
-        show_remote: mode != RemoteDisplayMode::Local,
-        ..current.clone()
+    update_remote_settings(&app, &desktop, false, |current| {
+        current.with_display_mode(mode)
     })
 }
 
@@ -562,13 +482,8 @@ pub fn set_remote_character_gap(
     desktop: State<'_, Desktop>,
     percent: i16,
 ) -> Result<(), String> {
-    if !CHARACTER_GAP_RANGE.contains(&percent) {
-        return Err("角色间距超出范围".into());
-    }
-    update_remote_settings(&app, &desktop, true, |current| RemoteSettings {
-        character_gap_percent: percent,
-        ..current.clone()
-    })
+    let gap = RemoteSettings::validate_gap(percent)?;
+    update_remote_settings(&app, &desktop, true, |current| current.with_gap(gap))
 }
 
 fn update_remote_settings(
@@ -579,6 +494,9 @@ fn update_remote_settings(
 ) -> Result<(), String> {
     let (remote, scale, resized) = {
         let mut file = desktop.file.lock().unwrap();
+        if !file.companion_available {
+            return Err("请先启用远程陪伴插件。".into());
+        }
         let remote = update(&file.saved.remote);
         let resized = file.saved.remote.window_width_percent() != remote.window_width_percent();
         let previous = std::mem::replace(&mut file.saved.remote, remote.clone());
@@ -611,24 +529,47 @@ fn update_remote_settings(
     Ok(())
 }
 
+pub(crate) fn sync_remote_plugin(app: &AppHandle) {
+    let desktop = app.state::<Desktop>();
+    let (remote, scale, resized) = {
+        let mut file = desktop.file.lock().unwrap();
+        // 在设置锁内读取当前插件状态，避免连续启停时应用过期结果。
+        let available = app
+            .state::<crate::plugins::PluginStore>()
+            .config(crate::remote_companion::PLUGIN_ID)
+            .is_some();
+        if available == file.companion_available {
+            return;
+        }
+        let width = file.remote_width_percent();
+        file.companion_available = available;
+        (
+            file.effective_remote(),
+            file.saved.preferences.scale,
+            width != file.remote_width_percent(),
+        )
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        if resized {
+            if let Err(error) = resize_window(&window, desktop.size(scale)) {
+                eprintln!("调整桌宠窗口失败: {error}");
+            }
+        }
+        let _ = window.emit("remote-settings", remote);
+    }
+}
+
 #[tauri::command]
 pub fn set_remote_status(window: WebviewWindow, desktop: State<'_, Desktop>, status: String) {
-    if window.label() != "main"
-        || !matches!(
-            status.as_str(),
-            "off"
-                | "connecting"
-                | "waiting"
-                | "online"
-                | "reconnecting"
-                | "authFailed"
-                | "full"
-                | "unavailable"
-        )
-    {
+    if window.label() != "main" || !valid_status(&status) {
+        return;
+    }
+    let file = desktop.file.lock().unwrap();
+    if !file.companion_available && status != "off" {
         return;
     }
     *desktop.remote_status.lock().unwrap() = status.clone();
+    drop(file);
     if let Some(settings) = window.app_handle().get_webview_window("settings") {
         let _ = settings.emit("remote-status", status);
     }
@@ -719,6 +660,87 @@ pub fn set_macos_input(
     Ok(macos::sync(app, paused))
 }
 
+#[derive(Clone, Serialize)]
+pub(crate) struct CharacterSelection {
+    active: crate::plugins::CharacterProfile,
+    profiles: Vec<crate::plugins::CharacterProfile>,
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+impl CharacterSelection {
+    fn next(&self) -> Option<&crate::plugins::CharacterProfile> {
+        if self.profiles.len() < 2 {
+            return None;
+        }
+        let index = self
+            .profiles
+            .iter()
+            .position(|profile| profile.id == self.active.id)?;
+        self.profiles.get((index + 1) % self.profiles.len())
+    }
+}
+
+fn character_selection(desktop: &Desktop) -> CharacterSelection {
+    let (preferred, renderer) = {
+        let file = desktop.file.lock().unwrap();
+        (
+            file.saved.character_profile_id.clone(),
+            file.saved.preferences.character,
+        )
+    };
+    let profiles = crate::plugins::builtin_character_profiles();
+    // 旧版选中的外部角色按已保存的动画模板回退到对应的内置角色。
+    let active = preferred
+        .as_ref()
+        .and_then(|id| profiles.iter().find(|profile| &profile.id == id))
+        .or_else(|| {
+            profiles
+                .iter()
+                .find(|profile| profile.id == crate::plugins::builtin_character_id(renderer))
+        })
+        .unwrap_or(&profiles[0])
+        .clone();
+    CharacterSelection { active, profiles }
+}
+
+#[tauri::command]
+pub(crate) fn get_character_selection(desktop: State<'_, Desktop>) -> CharacterSelection {
+    character_selection(&desktop)
+}
+
+#[tauri::command]
+pub(crate) fn select_character_profile(
+    app: AppHandle,
+    desktop: State<'_, Desktop>,
+    id: String,
+) -> Result<CharacterSelection, String> {
+    let profile = crate::plugins::builtin_character_profiles()
+        .into_iter()
+        .find(|profile| profile.id == id)
+        .ok_or("该角色不可用。")?;
+    let preferences = {
+        let mut file = desktop.file.lock().unwrap();
+        let old_id = file.saved.character_profile_id.replace(id);
+        let old_renderer = file.saved.preferences.character;
+        file.saved.preferences.character = profile.renderer;
+        if let Err(error) = file.save() {
+            file.saved.character_profile_id = old_id;
+            file.saved.preferences.character = old_renderer;
+            return Err(error.to_string());
+        }
+        if let Some(task) = file.pending_save.take() {
+            task.abort();
+        }
+        file.saved.preferences
+    };
+    app.emit("pet-preferences", preferences)
+        .map_err(|error| error.to_string())?;
+    let selection = character_selection(&desktop);
+    app.emit("pet-character-selection", &selection)
+        .map_err(|error| error.to_string())?;
+    Ok(selection)
+}
+
 #[tauri::command]
 pub fn set_pet_preference(
     app: AppHandle,
@@ -762,7 +784,10 @@ pub fn set_pet_preference(
     }
     let mut file = desktop.file.lock().unwrap();
     match change {
-        PreferenceChange::Character(value) => file.saved.preferences.character = value,
+        PreferenceChange::Character(value) => {
+            file.saved.preferences.character = value;
+            file.saved.character_profile_id = None;
+        }
         PreferenceChange::Scale(value) => file.saved.preferences.scale = value,
         PreferenceChange::Opacity(value) => {
             if !OPACITY_RANGE.contains(&value) {
@@ -804,7 +829,10 @@ pub fn set_pet_preference(
         PreferenceChange::OverFullscreen(value) => file.saved.macos_over_fullscreen = value,
     }
     let preferences = file.saved.preferences;
-    let saved = if matches!(change, PreferenceChange::Scale(_) | PreferenceChange::Opacity(_)) {
+    let saved = if matches!(
+        change,
+        PreferenceChange::Scale(_) | PreferenceChange::Opacity(_)
+    ) {
         schedule_settings_save(&app, &mut file);
         Ok(())
     } else {
@@ -814,16 +842,10 @@ pub fn set_pet_preference(
         file.save()
     };
     drop(file);
-    #[cfg(target_os = "linux")]
-    if let PreferenceChange::Character(value) = change {
-        if let Some(context_menu) = desktop.context_menu.get() {
-            let _ = context_menu
-                .switch_character
-                .set_text(switch_character_label(value));
-            let _ = context_menu
-                .exclusive_interact
-                .set_text(exclusive_interact_label(value));
-        }
+    if matches!(change, PreferenceChange::Character(_)) {
+        let selection = character_selection(&desktop);
+        app.emit("pet-character-selection", selection)
+            .map_err(|error| error.to_string())?;
     }
     if matches!(
         change,
@@ -873,9 +895,8 @@ pub fn start_pet_dragging(window: WebviewWindow) -> Result<(), String> {
                 }
                 let mut pos = POINT::default();
                 let _ = GetCursorPos(&mut pos);
-                let lparam = LPARAM(
-                    ((pos.x as u16 as usize) | ((pos.y as u16 as usize) << 16)) as isize,
-                );
+                let lparam =
+                    LPARAM(((pos.x as u16 as usize) | ((pos.y as u16 as usize) << 16)) as isize);
                 let _ = ReleaseCapture();
                 let _ = PostMessageW(
                     Some(HWND(hwnd as *mut _)),
@@ -1003,7 +1024,15 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .find(|window| window.label == "main")
         .expect("desktop pet window is configured")
         .clone();
-    let file = SettingsFile::load(app.path().app_config_dir()?.join("desktop.json"));
+    let config_dir = app.path().app_config_dir()?;
+    let plugins = crate::plugins::PluginStore::load(app.path().home_dir().ok());
+    let companion_available = plugins.config(crate::remote_companion::PLUGIN_ID).is_some();
+    app.manage(plugins);
+    app.manage(crate::appearance::AppearanceStore::load(
+        config_dir.join("appearance.json"),
+    ));
+    let mut file = SettingsFile::load(config_dir.join("desktop.json"));
+    file.companion_available = companion_available;
     let initial = file.saved.preferences;
     let position = file.saved.position;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -1035,8 +1064,6 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         pet_menu_expand_left: AtomicBool::new(false),
         #[cfg(any(windows, target_os = "macos"))]
         pet_menu_focused: AtomicBool::new(false),
-        #[cfg(target_os = "linux")]
-        context_menu: OnceLock::new(),
         #[cfg(windows)]
         always_on_top: AtomicBool::new(initial.always_on_top),
         #[cfg(windows)]
@@ -1104,11 +1131,11 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(target_os = "linux")]
     {
-        let tray = app.tray_by_id("pet-tray").expect("Linux tray is configured");
+        let tray = app
+            .tray_by_id("pet-tray")
+            .expect("Linux tray is configured");
         setup_tray(app, &tray)?;
     }
-    #[cfg(target_os = "linux")]
-    setup_context_menu(app)?;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     app.on_menu_event(handle_menu_event);
     #[cfg(target_os = "macos")]
@@ -1118,7 +1145,9 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     crate::dock_menu::install(app.handle());
     #[cfg(target_os = "linux")]
-    app.manage(crate::pet_input::linux::PetInput::start(app.handle().clone()));
+    app.manage(crate::pet_input::linux::PetInput::start(
+        app.handle().clone(),
+    ));
     window.show()?;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if click_through {
@@ -1344,14 +1373,6 @@ struct TrayItems {
     click_through: MenuItem<tauri::Wry>,
 }
 
-#[cfg(target_os = "linux")]
-struct ContextMenu {
-    menu: tauri::menu::Menu<tauri::Wry>,
-    switch_character: MenuItem<tauri::Wry>,
-    exclusive_interact: MenuItem<tauri::Wry>,
-    pause: MenuItem<tauri::Wry>,
-}
-
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn setup_tray(app: &App, tray: &TrayIcon) -> tauri::Result<()> {
     let desktop = app.state::<Desktop>();
@@ -1376,47 +1397,69 @@ fn setup_tray(app: &App, tray: &TrayIcon) -> tauri::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn setup_context_menu(app: &App) -> tauri::Result<()> {
+fn build_context_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use crate::plugins::PluginStore;
     let desktop = app.state::<Desktop>();
-    let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
-    let character = desktop.file.lock().unwrap().saved.preferences.character;
-    let switch_character = item("switch-character", switch_character_label(character))?;
-    let exclusive_interact = item("interact-exclusive", exclusive_interact_label(character))?;
-    let eat_menu = SubmenuBuilder::new(app, "吃点啥")
-        .text("interact-noodle", "吃泡面")
-        .text("interact-drumstick", "吃鸡腿")
-        .build()?;
-    let drink_menu = SubmenuBuilder::new(app, "喝点啥")
-        .text("interact-tea", "喝热茶")
-        .text("interact-boba", "喝珍珠奶茶")
-        .build()?;
-    let do_menu = SubmenuBuilder::new(app, "做点啥")
-        .text("interact-cheek-rub", "揉脸")
-        .text("interact-stretch", "伸懒腰")
-        .text("interact-whistle", "吹口哨")
-        .items(&[&exclusive_interact])
-        .build()?;
-    let interact_menu = SubmenuBuilder::new(app, "互动")
-        .items(&[&eat_menu, &drink_menu, &do_menu])
-        .build()?;
-    let pause = item("pause-input", "暂停键鼠响应")?;
-    let context_menu = MenuBuilder::new(app)
+    let selection = character_selection(&desktop);
+    let entry = selection.next().map(|next| format!("让{}交班", next.name));
+    let switch = MenuItem::with_id(
+        app,
+        "switch-character",
+        entry.as_deref().unwrap_or("切换角色"),
+        entry.is_some(),
+        None::<&str>,
+    )?;
+    let actions = app.state::<PluginStore>().actions();
+    let mut interactions = SubmenuBuilder::new(app, "互动");
+    let mut groups = std::collections::BTreeSet::new();
+    let mut has_actions = false;
+    for action in actions
+        .iter()
+        .filter(|item| item.definition.supports(selection.active.renderer))
+    {
+        let group = (&action.plugin_id, &action.definition.category);
+        if !groups.insert(group) {
+            continue;
+        }
+        let mut submenu = SubmenuBuilder::new(app, &action.group_label);
+        for item in actions.iter().filter(|item| {
+            item.plugin_id == action.plugin_id
+                && item.definition.category == action.definition.category
+                && item.definition.supports(selection.active.renderer)
+        }) {
+            submenu = submenu.text(
+                format!("plugin-action:{}", item.command_id),
+                &item.definition.label,
+            );
+        }
+        interactions = interactions.item(&submenu.build()?);
+        has_actions = true;
+    }
+    let mut menu = MenuBuilder::new(app)
         .text("settings", "设置…")
         .separator()
-        .items(&[&switch_character, &interact_menu])
-        .text("visibility", "隐藏桌宠")
-        .items(&[&pause])
-        .text("click-through", "开启鼠标穿透")
+        .item(&switch);
+    if has_actions {
+        menu = menu.item(&interactions.build()?);
+    }
+    let show = desktop.visible.load(Ordering::Relaxed);
+    let paused = desktop.paused.load(Ordering::Relaxed);
+    menu.text("visibility", if show { "隐藏桌宠" } else { "显示桌宠" })
+        .text(
+            "pause-input",
+            if paused {
+                "恢复键鼠响应"
+            } else {
+                "暂停键鼠响应"
+            },
+        )
+        .text(
+            "click-through",
+            click_through_label(desktop.click_through.load(Ordering::Relaxed)),
+        )
         .separator()
         .text("quit", "退出")
-        .build()?;
-    let _ = desktop.context_menu.set(ContextMenu {
-        menu: context_menu,
-        switch_character,
-        exclusive_interact,
-        pause,
-    });
-    Ok(())
+        .build()
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -1457,8 +1500,14 @@ fn menu_action_for_id(
 fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let desktop = app.state::<Desktop>();
     let id = event.id().as_ref();
+    if let Some(command) = id.strip_prefix("plugin-action:") {
+        if let Err(error) = run_menu_action(app, MenuAction::PluginAction(command.to_owned())) {
+            eprintln!("无法运行动作：{error}");
+        }
+        return;
+    }
     let character = if id == "interact-exclusive" {
-        desktop.file.lock().unwrap().saved.preferences.character
+        character_selection(&desktop).active.renderer
     } else {
         Character::default()
     };
@@ -1500,8 +1549,8 @@ fn set_webview_suspended(window: &WebviewWindow, suspended: bool) {
                     let controller_on_done = controller.clone();
                     let webview3_on_done = webview3.clone();
                     let app_on_done = app.clone();
-                    let handler = TrySuspendCompletedHandler::create(Box::new(
-                        move |_hr, succeeded| {
+                    let handler =
+                        TrySuspendCompletedHandler::create(Box::new(move |_hr, succeeded| {
                             if succeeded
                                 && app_on_done
                                     .try_state::<Desktop>()
@@ -1511,8 +1560,7 @@ fn set_webview_suspended(window: &WebviewWindow, suspended: bool) {
                                 let _ = controller_on_done.SetIsVisible(true);
                             }
                             Ok(())
-                        },
-                    ));
+                        }));
                     let _ = webview3.TrySuspend(&handler);
                 }
             }
@@ -1590,7 +1638,6 @@ fn set_visible(window: &WebviewWindow, desktop: &Desktop, visible: bool) -> taur
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PetInteraction {
@@ -1606,12 +1653,13 @@ pub enum PetInteraction {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MenuAction {
     Settings,
     SwitchCharacter,
     Interact(PetInteraction),
+    PluginAction(String),
     Hide,
     Show,
     Pause,
@@ -1650,15 +1698,24 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
         return Ok(());
     }
     if matches!(action, MenuAction::SwitchCharacter) {
-        let next = desktop
-            .file
-            .lock()
-            .unwrap()
-            .saved
-            .preferences
-            .character
-            .other();
-        return set_pet_preference(app.clone(), desktop, PreferenceChange::Character(next));
+        let selection = character_selection(&desktop);
+        let Some(next) = selection.next() else {
+            return Ok(());
+        };
+        return select_character_profile(app.clone(), desktop, next.id.clone()).map(|_| ());
+    }
+    if let MenuAction::PluginAction(ref id) = action {
+        // 菜单打开后插件仍可能停用，执行时重新验证权限和角色。
+        let character = character_selection(&desktop).active.renderer;
+        let actions = app.state::<crate::plugins::PluginStore>().actions();
+        let item = actions
+            .into_iter()
+            .find(|item| &item.command_id == id && item.definition.supports(character))
+            .ok_or("此动作已不可用。")?;
+        let window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
+        return window
+            .emit("pet-plugin-action", item)
+            .map_err(|error| error.to_string());
     }
     let window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
     let apply = || -> tauri::Result<()> {
@@ -1671,7 +1728,7 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                     }
                 });
             }
-            MenuAction::SwitchCharacter => unreachable!(),
+            MenuAction::SwitchCharacter | MenuAction::PluginAction(_) => unreachable!(),
             MenuAction::Interact(interaction) => {
                 window.emit("pet-interact", interaction)?;
             }
@@ -1689,10 +1746,6 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 let _ = window.emit("pet-input-enabled", desktop.input_enabled());
                 if let Some(items) = desktop.tray_items.get() {
                     items.pause.set_text(label)?;
-                }
-                #[cfg(target_os = "linux")]
-                if let Some(context_menu) = desktop.context_menu.get() {
-                    context_menu.pause.set_text(label)?;
                 }
             }
             MenuAction::EnablePassThrough | MenuAction::DisablePassThrough => {
@@ -1905,16 +1958,28 @@ fn fit_menu_axis(anchor: f64, size: f64, start: f64, span: f64) -> f64 {
 pub struct PetMenuState {
     paused: bool,
     character: Character,
+    next_character_name: Option<String>,
     expand_left: bool,
+    actions: Vec<crate::plugins::InstalledAction>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
-pub fn pet_menu_state(desktop: State<'_, Desktop>) -> PetMenuState {
+pub fn pet_menu_state(
+    desktop: State<'_, Desktop>,
+    plugins: State<'_, crate::plugins::PluginStore>,
+) -> PetMenuState {
+    let selection = character_selection(&desktop);
     PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
-        character: desktop.file.lock().unwrap().saved.preferences.character,
+        character: selection.active.renderer,
+        next_character_name: selection.next().map(|profile| profile.name.clone()),
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
+        actions: plugins
+            .actions()
+            .into_iter()
+            .filter(|action| action.definition.supports(selection.active.renderer))
+            .collect(),
     }
 }
 
@@ -1951,14 +2016,8 @@ pub async fn open_pet_menu(window: WebviewWindow, x: f64, y: f64) -> Result<(), 
     if window.label() != "main" {
         return Err("请从桌宠打开菜单".into());
     }
-    let menu = window
-        .state::<Desktop>()
-        .context_menu
-        .get()
-        .ok_or("找不到桌宠菜单")?
-        .menu
-        .clone();
     async_runtime::spawn_blocking(move || {
+        let menu = build_context_menu(window.app_handle())?;
         window.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y))
     })
     .await
@@ -2010,7 +2069,14 @@ fn current_pass_through_cursor(
         let cursor = cursor.to_logical::<f64>(cursor_scale);
         let origin = origin.to_logical::<f64>(window_scale);
         let size = size.to_logical::<f64>(window_scale);
-        (cursor.x, cursor.y, origin.x, origin.y, size.width, size.height)
+        (
+            cursor.x,
+            cursor.y,
+            origin.x,
+            origin.y,
+            size.width,
+            size.height,
+        )
     };
     #[cfg(not(target_os = "macos"))]
     let (cursor_x, cursor_y, origin_x, origin_y, width, height) = (
@@ -2404,10 +2470,7 @@ mod windows_topmost {
         if let Some(desktop) = app.try_state::<Desktop>() {
             cancel_pending_recheck(&desktop);
         }
-        let hook = FOREGROUND_HOOK
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+        let hook = FOREGROUND_HOOK.lock().ok().and_then(|mut slot| slot.take());
         if let Some(raw) = hook {
             let _ = app.run_on_main_thread(move || {
                 let _ = unsafe { UnhookWinEvent(HWINEVENTHOOK(raw as *mut _)) };
@@ -2730,7 +2793,9 @@ mod tests {
         assert!(windows_topmost::is_system_shell_window(
             "NotifyIconOverflowWindow"
         ));
-        assert!(!windows_topmost::is_system_shell_window("Chrome_WidgetWin_1"));
+        assert!(!windows_topmost::is_system_shell_window(
+            "Chrome_WidgetWin_1"
+        ));
         assert!(!windows_topmost::is_system_shell_window(""));
     }
 

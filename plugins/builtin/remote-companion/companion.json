@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "defaultServerUrl": "wss://pets.lin52025i.top/ws",
+  "configurationUrl": "https://pets.lin52025i.top/companion/config.json"
+}

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "yierbubu.remote-companion",
+  "name": "远程陪伴",
+  "description": "提供双人配对、动作同步、短句和免打扰设置。",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "YIERBUBU",
+  "kind": "builtin",
+  "activationEvents": ["onRemoteEnabled"],
+  "contributes": {
+    "remoteCompanion": "companion.json"
+  },
+  "permissions": ["network:companion"]
+}

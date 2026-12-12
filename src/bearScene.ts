@@ -1,3 +1,4 @@
+import type { ActionPose, HeadHitArea } from '@yierbubu/plugin-sdk';
 import {
   drawKeyboard, keyboardCenterX, referenceKeyPoint, typingShiftFor,
   type Facing, type KeyboardLayout, type KeyPlacement,
@@ -10,21 +11,40 @@ import {
   drawBobaCupAndArms, drawBobaEye, drawMorphEye, drawPhoneAndPaws, drawPhoneBrows, drawRightFoldedForearm,
   drawShockSparks, drawSleepMouth, drawSleepTorsoAndLeftArm, drawTeaEye, drawTeaMouth, drawTeaMugAndArms, drawZzz,
   type BearIdlePose,
-} from './idleActions';
-import { clamp, clipAboveKeyboard, mix, oval, smoothStep } from './drawUtils';
-import { drawWhistleEye, drawWhistleMouth, drawWhistleNotes } from './whistle';
-import { drawNosePickEye, drawNosePickMouth, drawNosePickPaw } from './nosePick';
-import { drawNoodleCupAndArms, drawNoodleEye, drawNoodleTorso } from './noodle';
-import { drawDrumstickOverlay } from './drumstick';
+} from '../plugins/builtin/interactions/src/idleActions';
+import { clamp, clipAboveKeyboard, mix, oval, smoothStep } from '@yierbubu/plugin-sdk/drawing';
+import { drawWhistleEye, drawWhistleMouth, drawWhistleNotes } from '../plugins/builtin/interactions/src/whistle';
+import { drawNosePickEye, drawNosePickMouth, drawNosePickPaw } from '../plugins/builtin/interactions/src/nosePick';
+import { drawNoodleCupAndArms, drawNoodleEye, drawNoodleTorso } from '../plugins/builtin/interactions/src/noodle';
+import { drawDrumstickOverlay } from '../plugins/builtin/interactions/src/drumstick';
+import { drawSleepProps, type LocalSleepAppearance } from './appearance';
+import { characterIdFor, type CharacterAppearance } from './characters';
 
 export const scene = { width: 600, height: 500 };
 
 export const ink = '#48241c';
-export const colors = {
+const colors = {
   一二: { fur: '#fffefd', blush: '#ffc2bb' },
   布布: { fur: '#e4ad92', blush: '#feca8c' },
 };
 export type Character = keyof typeof colors;
+const localAppearance = new WeakMap<CanvasRenderingContext2D, {
+  character: Character;
+  appearance: CharacterAppearance;
+}>();
+
+export function setLocalCharacterAppearance(
+  ctx: CanvasRenderingContext2D, character: Character, appearance?: CharacterAppearance,
+) {
+  if (appearance) localAppearance.set(ctx, { character, appearance });
+  else localAppearance.delete(ctx);
+}
+
+export function characterPalette(ctx: CanvasRenderingContext2D, character: Character) {
+  const local = localAppearance.get(ctx);
+  return local?.character === character ? local.appearance.palette : colors[character];
+}
+
 export const outlineWidth = 3.6;
 export const bearToScene = new DOMMatrix()
   .translate(keyboardCenterX - 7, 318)
@@ -53,11 +73,7 @@ interface SweatMotion {
   opacity: number;
 }
 
-export interface HeadHitArea {
-  path: Path2D;
-  cheek?: Path2D;
-  transform: DOMMatrix;
-}
+export type { HeadHitArea } from '@yierbubu/plugin-sdk';
 
 interface HeadPaths {
   outline: Path2D;
@@ -128,8 +144,18 @@ const bubuHeadSegments = [
 export const sideHead = makeHeadPaths(sideHeadSegments);
 export const bubuHead = makeHeadPaths(bubuHeadSegments);
 
+const cachedHeadPaths = new WeakMap<number[][], HeadPaths>();
+
+function configuredHead(segments: number[][]) {
+  let paths = cachedHeadPaths.get(segments);
+  if (!paths) {
+    paths = makeHeadPaths(segments);
+    cachedHeadPaths.set(segments, paths);
+  }
+  return paths;
+}
+
 function puffHeadCheeks(base: readonly number[][], puff: number): HeadPaths {
-  if (puff <= 0.003) return base === sideHeadSegments ? sideHead : bubuHead;
   const lx = puff * 2.5;
   const rx = puff * 1.8;
   const ly = puff * 0.7;
@@ -150,6 +176,20 @@ export function bubuHeadWhileRubbing(amount: number): HeadPaths {
   return makeHeadPaths(bubuHeadSegments.map((values, segment) =>
     values.map((value, coordinate) => mix(value, sideHeadSegments[segment][coordinate], amount)),
   ));
+}
+
+function headPathsFor(
+  centered: boolean, isBubu: boolean, cheekPuff: number, rub: number, custom?: number[][],
+) {
+  if (centered) return custom ? configuredHead(custom) : bubuHead;
+  if (cheekPuff > 0.003) return puffHeadCheeks(custom ?? (isBubu ? bubuHeadSegments : sideHeadSegments), cheekPuff);
+  if (isBubu && rub > 0) {
+    if (!custom || rub === 1) return bubuHeadWhileRubbing(rub);
+    // 保留布布揉头时的形变，并用配置轮廓作为过渡起点。
+    return makeHeadPaths(custom.map((segment, index) =>
+      segment.map((value, coordinate) => mix(value, sideHeadSegments[index][coordinate], rub))));
+  }
+  return custom ? configuredHead(custom) : isBubu ? bubuHead : sideHead;
 }
 
 export const collar = new Path2D(`
@@ -219,7 +259,7 @@ const sweatDrop = new Path2D('M -2.5 -1.8 C -3.1 0.5 -1.8 3.3 0.3 3.3 C 2.5 3.3 
 function drawBubuEar(ctx: CanvasRenderingContext2D, x: number, tilt: number, y: number): void {
   ctx.fillStyle = ink;
   oval(ctx, x, y, 16, 16.5, tilt);
-  ctx.fillStyle = colors.布布.fur;
+  ctx.fillStyle = characterPalette(ctx, '布布').fur;
   oval(ctx, x, y, earFurRadiusX, earFurRadiusY, tilt);
   ctx.fillStyle = ink;
   oval(ctx, x, y + 1, 9.5, 10, tilt);
@@ -295,7 +335,7 @@ function drawHead(
   ctx: CanvasRenderingContext2D, left: PawPose, right: PawPose | null,
   bothExtended: number, neckLift: number, character: Character, facing: Facing, rub: HeadRubMotion,
   sweat: SweatMotion | null, bodyPaths: readonly Path2D[] | undefined, gather = 0, align = 0,
-  deskIdle?: BearIdlePose | null, gazeOffset?: Point,
+  deskIdle?: BearIdlePose | null, gazeOffset?: Point, actionPose?: ActionPose,
 ): HeadRenderResult {
   const rightReach = right?.reach ?? 0;
   const rightTurn = rightReach * (right?.headTurn ?? 0);
@@ -338,25 +378,27 @@ function drawHead(
   const transform = new DOMMatrix().translateSelf(120 + 1.5 * align, 84 - 2.6 * align)
     .scaleSelf(1 - 0.012 * align, 1 - 0.045 * align).translateSelf(-120, -84)
     .translateSelf(
-    120 + mix(-10 * leftTurn + 3.5 * rightTurn, -1.6, rub.amount) + rub.x * 0.13 + idleDx * (1 - rub.amount),
-    145 + mix(drop, -neckLift, rub.amount) + rub.y * 0.075 + idleDy * (1 - rub.amount),
-  ).rotateSelf(((angle + idleRot) * (1 - rub.amount) + rub.x * 0.00065) * 180 / Math.PI)
+    120 + mix(-10 * leftTurn + 3.5 * rightTurn, -1.6, rub.amount) + rub.x * 0.13 + (idleDx + (actionPose?.headX ?? 0)) * (1 - rub.amount),
+    145 + mix(drop, -neckLift, rub.amount) + rub.y * 0.075 + (idleDy + (actionPose?.headY ?? 0)) * (1 - rub.amount),
+  ).rotateSelf(((angle + idleRot) * (1 - rub.amount) + rub.x * 0.00065) * 180 / Math.PI + (actionPose?.headRotation ?? 0) * (1 - rub.amount))
     .scaleSelf((1 + 0.014 * squeeze) * mix(idleScaleX, 1, rub.amount), (1 - 0.028 * squeeze) * mix(idleScaleY, 1, rub.amount))
     .translateSelf(-120, -145);
   if (facing === 'right') transform.translateSelf(244, 0).scaleSelf(-1, 1);
 
   ctx.save();
   ctx.transform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f);
+  ctx.globalAlpha *= actionPose?.headOpacity ?? 1;
   const isBubu = character === '布布';
-  const paths = centered ? bubuHead
-    : eatPose && eatPose.cheekPuff > 0.003 ? puffHeadCheeks(isBubu ? bubuHeadSegments : sideHeadSegments, eatPose.cheekPuff)
-    : isBubu ? bubuHeadWhileRubbing(rub.amount) : sideHead;
+  const local = localAppearance.get(ctx);
+  const custom = local?.character === character ? local.appearance : undefined;
+  const customSegments = centered ? custom?.frontHead : custom?.sideHead;
+  const paths = headPathsFor(centered, isBubu, eatPose?.cheekPuff ?? 0, rub.amount, customSegments);
   const { outline } = paths;
   const bubuLeftEarX = mix(66, 67, rub.amount);
-  const hitPath = centered ? frontHeadHitArea
+  const hitPath = centered ? customSegments ? headWithEars(outline, 69, 175) : frontHeadHitArea
     : paths === sideHead ? sideHeadHitArea
     : paths === bubuHead ? bubuSideHitArea
-    : headWithEars(outline, bubuLeftEarX, nearEarX);
+    : headWithEars(outline, customSegments && !isBubu ? 67 : bubuLeftEarX, nearEarX);
   // 抬爪时按朝左的原帧排列耳朵、脸颊和视线。
   const mirrored = facing === 'right';
   const cheekPath = mirrored ? undefined : centered ? frontCheekHitArea : leftCheekHitArea;
@@ -377,11 +419,11 @@ function drawHead(
     if (centered) oval(ctx, rightEarX + eatEarR * 0.2, rightEarY + 1 - eatEarR, 15.6, 15.8, 0.32 + eatEarTilt);
   }
 
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.fill(outline);
   ctx.save();
   ctx.clip(outline);
-  ctx.fillStyle = colors[character].blush;
+  ctx.fillStyle = characterPalette(ctx, character).blush;
   const idleBlushDrop = phone ? phone.hunch * 1.6 : boba ? -boba.suck * 0.8 : sleep ? sleep.sleepPose * 2.2 : 0;
   const idleBlushX = (phone ? phone.gazeX * 0.18 : 0) + (gazeOffset?.x ?? 0) * 0.18;
   const bobaBlushIn = boba ? boba.suck * 1.4 : eatPose ? -eatPose.cheekPuff * 1.35 : 0;
@@ -441,6 +483,8 @@ function drawHead(
       ctx.translate(-111, -109);
     }
     ctx.lineWidth = 2.9;
+    ctx.save();
+    ctx.globalAlpha *= actionPose?.eyesOpacity ?? 1;
     if (whistle) {
       drawWhistleEye(ctx, 84.5, centered ? 109 : 108.5, whistle);
       drawWhistleEye(ctx, 137.5, centered ? 109 : 109.5, whistle);
@@ -460,10 +504,14 @@ function drawHead(
       drawNoodleEye(ctx, 84.5, centered ? 109 : 108.5, eatPose.blink);
       drawNoodleEye(ctx, 137.5, centered ? 109 : 109.5, eatPose.blink);
     } else {
-      oval(ctx, 84.5, centered ? 109 : 108.5, centered ? 7 : 6.9, 7.2);
-      oval(ctx, 137.5, centered ? 109 : 109.5, centered ? 7 : 7.1, 7.2);
+      const eyeHeight = mix(1, 7.2, actionPose?.eyeOpen ?? 1);
+      oval(ctx, 84.5, centered ? 109 : 108.5, centered ? 7 : 6.9, eyeHeight);
+      oval(ctx, 137.5, centered ? 109 : 109.5, centered ? 7 : 7.1, eyeHeight);
     }
+    ctx.restore();
     if (phone && phone.browAlpha > 0.01) drawPhoneBrows(ctx, phone.browAlpha);
+    ctx.save();
+    ctx.globalAlpha *= actionPose?.mouthOpacity ?? 1;
     if (whistle) {
       drawWhistleMouth(ctx, smile, whistle);
     } else if (nosePick) {
@@ -481,6 +529,7 @@ function drawHead(
     } else if ((!boba || boba.mouthLatch < 0.5) && (!eatPose || eatPose.mouthLatch < 0.45)) {
       ctx.stroke(smile);
     }
+    ctx.restore();
     ctx.restore();
   }
   if (sweat && sweat.opacity > 0) drawSweat(ctx, sweat);
@@ -769,7 +818,7 @@ function drawPaws(
 
 function applyBearStyle(ctx: CanvasRenderingContext2D, transform: DOMMatrix, character: Character): void {
   ctx.transform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f);
-  ctx.fillStyle = colors[character].fur;
+  ctx.fillStyle = characterPalette(ctx, character).fur;
   ctx.strokeStyle = ink;
   ctx.lineWidth = outlineWidth;
   ctx.lineCap = 'round';
@@ -812,8 +861,15 @@ export function drawBearScene(
   ctx: CanvasRenderingContext2D, leftMotion: PawMotion | null, rightMotion: PawMotion | null,
   workstation: Workstation, character: Character, facing: Facing, rub: HeadRubMotion,
   sweat: SweatMotion | null, chair?: ChairMotion, workstationOpacity = 1, deskIdle?: BearIdlePose | null,
-  characterOnly = false, gazeOffset?: Point, typingLean = 0,
+  characterOnly = false, gazeOffset?: Point, typingLean = 0, sleepAppearance?: LocalSleepAppearance, actionPose?: ActionPose,
 ): HeadHitArea {
+  // 只有动作声明了抬爪行程时，JSON 才接管该爪的键鼠目标。
+  if (actionPose && actionPose.leftPawReach > 0) {
+    leftMotion = { aim: { x: actionPose.leftPawX, y: actionPose.leftPawY }, swing: actionPose.leftPawReach, pressDepth: 0 };
+  }
+  if (actionPose && actionPose.rightPawReach > 0) {
+    rightMotion = { aim: { x: actionPose.rightPawX, y: actionPose.rightPawY }, swing: actionPose.rightPawReach, pressDepth: 0 };
+  }
   const { mouse } = workstation;
   const seatBlend = chair?.seatBlend ?? 0;
   const phone = deskIdle?.kind === 'phone' ? deskIdle.pose : null;
@@ -848,6 +904,11 @@ export function drawBearScene(
       .translate(typingShiftX, Math.abs(typingShiftX) * 0.05)
       .translateSelf(120, 178).rotateSelf(typingShiftX * 0.15).translateSelf(-120, -178);
   }
+  if (actionPose && (actionPose.bodyX || actionPose.bodyY || actionPose.bodyRotation)) {
+    // 身体变换在爪子换算及头部命中区域计算之前应用。
+    bodyTransform = bodyTransform.translate(actionPose.bodyX, actionPose.bodyY)
+      .translateSelf(120, 178).rotateSelf(actionPose.bodyRotation).translateSelf(-120, -178);
+  }
   let toBear = bodyTransform === bearToScene ? sceneToBear : bodyTransform.inverse();
   let frontOverlap = 0;
   if (rightMotion && rightReach > 0) {
@@ -874,7 +935,8 @@ export function drawBearScene(
   const bodyInScene = chair ? chair.camera.multiply(bodyTransform).multiply(seatedWeight(chair)) : bodyTransform;
   const seatedScale = new DOMMatrix().translate(132, 190)
     .scale(chair?.bodyScale ?? 1).translate(-132, -190);
-  const tabletop = ctx.getTransform().multiply(bearToScene);
+  const baseTransform = ctx.getTransform();
+  const tabletop = baseTransform.multiply(bearToScene);
 
   const torsoDx = phone ? phone.hunch * 1.2 + phone.headExtraX * 0.25
     : tea ? tea.headDx * 0.25 : boba ? boba.headDx * 0.25 : sleep ? sleep.headDx * 0.22 : 0;
@@ -891,6 +953,7 @@ export function drawBearScene(
 
   if (!characterOnly) drawSceneChair(ctx, character, chairOverlay);
   ctx.save();
+  ctx.globalAlpha *= actionPose?.bodyOpacity ?? 1;
   // 常规坐姿下将键盘后方的躯干裁在键盘高度内，避免 104/108 布局向鼠标极限前倾时躯干底边从键盘下方露出。
   if (!characterOnly && workstationOpacity > 0 && !chair) clipAboveKeyboard(ctx, 20);
   applyBearStyle(ctx, bodyInScene, character);
@@ -993,14 +1056,17 @@ export function drawBearScene(
   // 桌面固定在键盘所在的位置，椅子带着角色移动，脚抬过桌沿才画到前面。
   if (!characterOnly) {
     if (chair && chair.desk > 0) drawFishingDesk(ctx, chair.desk);
+    // 睡眠道具由自己的槽位传入。两层均在头部下方，键盘前后由外部配置选择。
+    if (sleep && sleepAppearance) drawSleepProps(ctx, characterIdFor(character), sleepAppearance, 'behindWorkstation', sleep.sleepPose);
     drawWorkstation(ctx, workstation, character, workstationOpacity * (1 - (chair?.desk ?? 0)));
+    if (sleep && sleepAppearance) drawSleepProps(ctx, characterIdFor(character), sleepAppearance, 'overWorkstation', sleep.sleepPose);
   }
 
   ctx.save();
   applyBearStyle(ctx, bodyInScene, character);
   if (seatBlend < 1 && pawFree > 0.01) {
     ctx.save();
-    ctx.globalAlpha *= (1 - seatBlend) * pawFree;
+    ctx.globalAlpha *= (1 - seatBlend) * pawFree * (actionPose?.bodyOpacity ?? 1);
     drawPaws(ctx, left, right, true, shoulderOverlap, bodyPaths);
     ctx.restore();
   }
@@ -1013,7 +1079,7 @@ export function drawBearScene(
     ctx.restore();
   }
   const head = drawHead(ctx, left, right, bothExtended, neckLift, character, headFacing, rub, sweat, bodyPaths,
-    chair?.swivel ?? 0, chair?.headAlign, deskIdle, gazeOffset);
+    chair?.swivel ?? 0, chair?.headAlign, deskIdle, gazeOffset, actionPose);
   ctx.restore();
   if (nosePick) {
     ctx.save();
@@ -1046,17 +1112,27 @@ export function drawBearScene(
       ctx.beginPath();
       ctx.rect(134, 134, 72, 26);
       ctx.clip();
-      ctx.fillStyle = colors[character].fur;
+      ctx.fillStyle = characterPalette(ctx, character).fur;
       ctx.fill(head.paths.outline);
       ctx.save();
       ctx.clip(head.paths.outline);
-      ctx.fillStyle = colors[character].blush;
+      ctx.fillStyle = characterPalette(ctx, character).blush;
       oval(ctx, 155.5, 130.5 + sleep.sleepPose * 2.2, 14.7, 14.6);
       ctx.restore();
       ctx.stroke(head.paths.outline);
       ctx.restore();
     }
     drawZzz(ctx, sleep.zzzTime, sleep.zzzFade, bearToScene);
+  }
+  if (actionPose) {
+    const body = baseTransform.multiply(bodyInScene);
+    head.hitArea.actionAnchors = {
+      body,
+      leftPaw: body.translate(left.palm.x, left.palm.y).rotate(left.angle * 180 / Math.PI),
+      // 右爪的描边在角色局部空间内镜像，挂载点也用同一位置和朝向。
+      rightPaw: right ? body.translate(240 - right.palm.x, right.palm.y).rotate(-right.angle * 180 / Math.PI)
+        : body.translate(171, 169),
+    };
   }
   return head.hitArea;
 }

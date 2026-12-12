@@ -1,6 +1,6 @@
 import { drawBearScene, drawSceneChair, type Character, type Workstation } from './bearScene';
-import { clamp, mix, smoothStep } from './drawUtils';
-import { fishingChairMotion, fishingEnterMs } from './fishingChairMotion';
+import { clamp, mix, smoothStep } from '@yierbubu/plugin-sdk/drawing';
+import { fishingChairMotion, fishingEnterMs } from '../plugins/builtin/interactions/src/fishingChairMotion';
 import type { Facing } from './keyboard';
 
 export const characterSwitchMs = 4_720;
