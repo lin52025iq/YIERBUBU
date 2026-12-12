@@ -14,6 +14,8 @@ import {
   type UpdateMode,
 } from './desktopApi';
 import { defaultKeyboardLayout, isKeyboardLayout } from './keyboard';
+import { remoteStatusLabel, type RemoteStatus } from './remote/client';
+import { connectionUrl, emptyRemoteSettings, preferredRemoteDisplay, roomIdPattern, secretPattern, type RemoteSettings } from './remote/protocol';
 
 const form = document.querySelector<HTMLFormElement>('#settings')!;
 const fields = document.querySelector<HTMLFieldSetElement>('#settings-fields')!;
@@ -49,6 +51,151 @@ const restReminderOptions = document.querySelector<HTMLFieldSetElement>('#rest-r
 const restReminderMinutes = document.querySelector<HTMLInputElement>('#rest-reminder-minutes')!;
 const restReminderCondition = document.querySelector<HTMLSelectElement>('#rest-reminder-condition')!;
 const restReminderRule = document.querySelector<HTMLParagraphElement>('#rest-reminder-rule')!;
+const remoteEnabled = document.querySelector<HTMLInputElement>('#remote-enabled')!;
+const remoteServer = document.querySelector<HTMLInputElement>('#remote-server')!;
+const remoteInvite = document.querySelector<HTMLInputElement>('#remote-invite')!;
+const remoteDisplay = document.querySelector<HTMLSelectElement>('#remote-display')!;
+const remoteGap = document.querySelector<HTMLInputElement>('#remote-character-gap')!;
+const remoteGapValue = document.querySelector<HTMLOutputElement>('#remote-character-gap-value')!;
+const remoteBadge = document.querySelector<HTMLInputElement>('#remote-badge')!;
+const remoteDnd = document.querySelector<HTMLInputElement>('#remote-dnd')!;
+const remoteSave = document.querySelector<HTMLButtonElement>('#remote-save')!;
+const remoteStatus = document.querySelector<HTMLParagraphElement>('#remote-status')!;
+const remoteSaveFeedback = document.querySelector<HTMLParagraphElement>('#remote-save-feedback')!;
+let savedRemote = emptyRemoteSettings;
+let remoteEdits = false;
+let savingRemoteGap = false;
+let pendingRemoteGap: number | undefined;
+for (const field of [remoteEnabled, remoteServer, remoteInvite, remoteBadge, remoteDnd]) {
+  field.addEventListener('input', () => {
+    remoteEdits = true;
+    remoteSaveFeedback.hidden = true;
+  });
+}
+
+function showRemoteSettings(remote: RemoteSettings) {
+  savedRemote = remote;
+  remoteDisplay.value = preferredRemoteDisplay(remote);
+  remoteGap.disabled = preferredRemoteDisplay(remote) !== 'both';
+  if (!savingRemoteGap) {
+    remoteGap.value = String(remote.characterGapPercent ?? 0);
+    displayRemoteGap();
+  }
+  // 从菜单切换免打扰时，保留正在编辑的服务器和配对码。
+  if (remoteEdits) return;
+  remoteEnabled.checked = remote.enabled;
+  remoteServer.value = remote.serverUrl;
+  remoteInvite.value = remote.roomId && remote.roomKey ? `${remote.roomId}.${remote.roomKey}` : '';
+  remoteBadge.checked = remote.showRemoteBadge;
+  remoteDnd.checked = remote.dnd;
+}
+
+function randomRemoteToken(bytes: number) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), value => value.toString(16).padStart(2, '0')).join('');
+}
+
+function showRemoteSaveFeedback(message: string) {
+  remoteSaveFeedback.textContent = message;
+  remoteSaveFeedback.hidden = false;
+}
+
+document.querySelector<HTMLButtonElement>('#remote-generate')!.addEventListener('click', () => {
+  remoteInvite.value = `${randomRemoteToken(12)}.${randomRemoteToken(24)}`;
+  remoteInvite.focus();
+  remoteInvite.select();
+  remoteEdits = true;
+  showRemoteSaveFeedback('配对码已生成，请复制发给伙伴，然后保存。');
+});
+
+remoteSave.addEventListener('click', async () => {
+  if (!tauri || remoteSave.disabled) return;
+  const address = remoteServer.value.trim();
+  const serverUrl = connectionUrl(address);
+  const invite = remoteInvite.value.trim();
+  const [roomId = '', roomKey = '', ...extra] = invite.split('.');
+  if (!serverUrl && (address || remoteEnabled.checked)) {
+    showRemoteSaveFeedback('请输入 WSS 服务器地址。本机联调可以使用 ws://127.0.0.1。');
+    return;
+  }
+  if ((invite || remoteEnabled.checked) && (extra.length || !roomIdPattern.test(roomId) || !secretPattern.test(roomKey))) {
+    showRemoteSaveFeedback('配对码无效，请重新生成或向伙伴确认。');
+    return;
+  }
+  const next: RemoteSettings = {
+    ...savedRemote,
+    enabled: remoteEnabled.checked, serverUrl: serverUrl ?? '', roomId, roomKey,
+    clientId: savedRemote.clientId || (remoteEnabled.checked ? randomRemoteToken(20) : ''),
+    showRemoteBadge: remoteBadge.checked, dnd: remoteDnd.checked,
+  };
+  remoteSave.disabled = true;
+  remoteEdits = false;
+  try {
+    await tauri.core.invoke('set_remote_settings', { remote: next });
+    showRemoteSettings(next);
+    showRemoteSaveFeedback(next.enabled ? '联机设置已保存' : '远程陪伴已关闭');
+  } catch {
+    remoteEdits = true;
+    showRemoteSaveFeedback('保存失败，请重试');
+  } finally {
+    remoteSave.disabled = false;
+  }
+});
+
+remoteDisplay.addEventListener('change', async () => {
+  if (!tauri) return;
+  const mode = remoteDisplay.value;
+  if (mode !== 'both' && mode !== 'local' && mode !== 'remote') return;
+  // 只保存显示方式，表单里还未保存的配对信息不参与这次更新。
+  remoteDisplay.disabled = true;
+  remoteSaveFeedback.hidden = true;
+  try {
+    await tauri.core.invoke('set_remote_display_mode', { mode });
+    showRemoteSaveFeedback(savedRemote.enabled ? '显示方式已更新' : '已保存，开启远程陪伴后生效');
+  } catch {
+    remoteDisplay.value = preferredRemoteDisplay(savedRemote);
+    showRemoteSaveFeedback('显示方式保存失败，请重试');
+  } finally {
+    remoteDisplay.disabled = false;
+  }
+});
+
+function displayRemoteGap() {
+  const percent = remoteGap.valueAsNumber;
+  const label = percent === 0 ? '默认' : `${percent > 0 ? '+' : ''}${percent}%`;
+  remoteGapValue.value = label;
+  remoteGap.setAttribute('aria-valuetext', label);
+}
+
+remoteGap.addEventListener('input', async () => {
+  if (!tauri) return;
+  displayRemoteGap();
+  pendingRemoteGap = remoteGap.valueAsNumber;
+  if (savingRemoteGap) return;
+  savingRemoteGap = true;
+  remoteSaveFeedback.hidden = true;
+  try {
+    // 一个调整未返回时只保留最新位置，避免排队执行过时的窗口尺寸。
+    while (pendingRemoteGap !== undefined) {
+      const percent = pendingRemoteGap;
+      pendingRemoteGap = undefined;
+      await tauri.core.invoke('set_remote_character_gap', { percent });
+    }
+  } catch {
+    pendingRemoteGap = undefined;
+    remoteGap.value = String(savedRemote.characterGapPercent ?? 0);
+    displayRemoteGap();
+    showRemoteSaveFeedback('角色间距保存失败，请重试');
+  } finally {
+    savingRemoteGap = false;
+  }
+});
+
+const settingsWindow = tauri?.window.getCurrentWindow();
+void settingsWindow?.listen<RemoteStatus>('remote-status', ({ payload }) => {
+  remoteStatus.textContent = remoteStatusLabel[payload];
+}).catch(console.error);
+void settingsWindow?.listen<RemoteSettings>('remote-settings', ({ payload }) => showRemoteSettings(payload)).catch(console.error);
+
 const linuxInputLabels: Record<LinuxInputStatus, string> = {
   running: 'X11 全局键鼠同步已就绪，可通过桌宠右键菜单暂停。',
   wayland: '当前为 Wayland 会话，仅响应桌宠窗口内的键鼠。要在其他应用输入时同步动作，请注销后在登录界面选择「Ubuntu on Xorg」。窗口置顶和位置恢复也可能受 Wayland 限制。',
@@ -206,6 +353,8 @@ async function loadSettings(): Promise<void> {
     const {
       appVersion,
       preferences,
+      remote,
+      remoteStatus: connection,
       autostart,
       autostartGameMode: autostartGameModeEnabled,
       gameMode: gameModeEnabled,
@@ -216,6 +365,8 @@ async function loadSettings(): Promise<void> {
     appVersionLabel.textContent = `当前版本 ${formatVersion(appVersion)}`;
     currentGameMode = gameModeEnabled === true;
     displayPreferences(preferences, overFullscreen);
+    showRemoteSettings(remote ?? emptyRemoteSettings);
+    remoteStatus.textContent = remoteStatusLabel[connection ?? 'off'];
     displayAutostart(autostart, autostartGameModeEnabled);
     displayMacosInput(macosInput);
     gameMode.hidden = gameModeEnabled === undefined;

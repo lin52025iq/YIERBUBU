@@ -297,3 +297,75 @@ h1 {
   45% { opacity: .8; }
   100% { opacity: 0; }
 }
+
+
+.local-overlays {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+  pointer-events: none;
+}
+
+.scene-stage.dual-pet .local-overlays {
+  width: var(--local-slot-width, 50%);
+}
+
+.scene-stage.remote-only-pet .local-overlays {
+  visibility: hidden;
+}
+
+#rest-reminder-acknowledge {
+  pointer-events: auto;
+}
+
+#remote-tools {
+  position: absolute;
+  z-index: 3;
+  top: 6px;
+  right: 8px;
+  /* 最小尺寸下允许面板占用两侧空间，并在窗口内滚动。 */
+  max-width: min(calc(100% - 16px), max(155px, calc(50% - 12px)));
+  max-height: calc(100% - 12px);
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid #cdbfb4;
+  border-radius: 9px;
+  background: #fffdfa;
+  color: #412b24;
+  font-size: 12px;
+}
+
+#remote-menu:not([hidden]), #remote-compose:not([hidden]) {
+  display: grid;
+  gap: 2px;
+}
+
+#remote-tools button, #remote-message {
+  min-width: 0;
+  padding: 3px 5px;
+  font: inherit;
+  color: inherit;
+}
+
+#remote-tools button {
+  background: #f7ece5;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+#remote-tools button:hover {
+  border-color: #cdbfb4;
+}
+
+.remote-compose-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+#remote-feedback {
+  margin: 3px 0 0;
+}

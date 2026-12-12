@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -19,9 +20,7 @@ function printUsage() {
   --tag <vX.Y.Z>         Release Tag（默认 v<version>）
   --notes <text>         更新说明文本
   --notes-file <path>    从文件读取更新说明（优先于 --notes）
-  --github-repo <o/r>    GitHub 仓库（默认 RedIce007/YIERBUBU）
-  --gitcode-repo <o/r>   GitCode 仓库（默认 RedIce007/YIERBUBU）
-  --sync-repo            同时把 latest-gitcode.json 写入仓库 updater/latest-gitcode.json
+  --github-repo <o/r>    GitHub 仓库（默认取 GITHUB_REPOSITORY 或 origin）
   --allow-partial        允许仅包含部分平台产物（默认要求三端齐全）
   -h, --help             显示帮助
 `);
@@ -35,9 +34,7 @@ function parseArgs(argv) {
     tag: '',
     notes: '',
     notesFile: '',
-    githubRepo: 'RedIce007/YIERBUBU',
-    gitcodeRepo: 'RedIce007/YIERBUBU',
-    syncRepo: false,
+    githubRepo: '',
     allowPartial: false,
   };
 
@@ -46,8 +43,6 @@ function parseArgs(argv) {
     if (arg === '-h' || arg === '--help') {
       printUsage();
       process.exit(0);
-    } else if (arg === '--sync-repo') {
-      args.syncRepo = true;
     } else if (arg === '--allow-partial') {
       args.allowPartial = true;
     } else if (arg.startsWith('--')) {
@@ -78,9 +73,6 @@ function parseArgs(argv) {
         case '--github-repo':
           args.githubRepo = value;
           break;
-        case '--gitcode-repo':
-          args.gitcodeRepo = value;
-          break;
         default:
           throw new Error(`未知参数: ${arg}`);
       }
@@ -89,6 +81,25 @@ function parseArgs(argv) {
     }
   }
   return args;
+}
+
+function githubRepository(explicit) {
+  let repository = explicit || process.env.GITHUB_REPOSITORY;
+  if (!repository) {
+    try {
+      const origin = execFileSync('git', ['remote', 'get-url', 'origin'], {
+        cwd: repoRoot, encoding: 'utf8',
+      }).trim();
+      repository = origin.match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)$/i)?.[1]
+        .replace(/\.git$/i, '');
+    } catch {
+      // 无 Git 元数据时，要求调用方显式给出仓库，避免生成指向错误发布源的清单。
+    }
+  }
+  if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+    throw new Error('请通过 --github-repo 指定有效的 GitHub 仓库');
+  }
+  return repository;
 }
 
 function walkFiles(directory) {
@@ -197,6 +208,7 @@ function main() {
     throw new Error('未在目录中找到任何可用更新产物');
   }
 
+  const repository = githubRepository(args.githubRepo);
   const pubDate = new Date().toISOString();
   const githubManifest = buildManifest({
     version,
@@ -204,34 +216,14 @@ function main() {
     pubDate,
     pairs,
     buildUrl: (fileName) =>
-      `https://github.com/${args.githubRepo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`,
+      `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`,
   });
-  const gitcodeManifest = buildManifest({
-    version,
-    notes,
-    pubDate,
-    pairs,
-    buildUrl: (fileName) =>
-      `https://gitcode.com/api/v5/repos/${args.gitcodeRepo}/releases/${encodeURIComponent(tag)}/attach_files/${encodeURIComponent(fileName)}/download`,
-  });
-
   const outDir = path.resolve(args.out || inputDir);
   fs.mkdirSync(outDir, { recursive: true });
 
   const githubOut = path.join(outDir, 'latest.json');
-  const gitcodeOut = path.join(outDir, 'latest-gitcode.json');
   fs.writeFileSync(githubOut, `${JSON.stringify(githubManifest, null, 2)}\n`, 'utf8');
-  fs.writeFileSync(gitcodeOut, `${JSON.stringify(gitcodeManifest, null, 2)}\n`, 'utf8');
-
-  console.log(`已生成 GitHub 清单:  ${githubOut}`);
-  console.log(`已生成 GitCode 清单: ${gitcodeOut}`);
-
-  if (args.syncRepo) {
-    const repoGitcodePath = path.join(repoRoot, 'updater', 'latest-gitcode.json');
-    fs.mkdirSync(path.dirname(repoGitcodePath), { recursive: true });
-    fs.writeFileSync(repoGitcodePath, `${JSON.stringify(gitcodeManifest, null, 2)}\n`, 'utf8');
-    console.log(`已同步写入仓库路径: ${repoGitcodePath}`);
-  }
+  console.log(`已生成 GitHub 清单: ${githubOut}`);
 }
 
 try {

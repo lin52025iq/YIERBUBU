@@ -1,5 +1,7 @@
 import type { Character } from './bearScene';
 import type { KeyboardLayout } from './keyboard';
+import type { RemoteSettings } from './remote/protocol';
+import type { RemoteStatus } from './remote/client';
 
 interface PetWindow {
   listen<T>(event: string, callback: (event: { payload: T }) => void): Promise<() => void>;
@@ -50,6 +52,8 @@ export interface PassThroughCursor {
 export interface PetSettings {
   appVersion: string;
   preferences: PetPreferences;
+  remote?: RemoteSettings;
+  remoteStatus?: RemoteStatus;
   inputEnabled: boolean;
   autostart: boolean;
   autostartGameMode?: boolean;

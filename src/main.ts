@@ -40,6 +40,15 @@ import {
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
 
+import { RemoteClient, remoteStatusLabel, type RemoteStatus } from './remote/client';
+import { drawRemoteScene, type RemoteGesture } from './remote/scene';
+import {
+  emptyRemoteSettings, gestureRadius, gestureTimeoutMs, isAction, preferredRemoteDisplay, remoteConfigured,
+  type Activity, type ActivitySnapshot, type RemoteDisplayMode,
+  type GesturePose, type RemoteAction, type RemoteSettings,
+} from './remote/protocol';
+
+const remoteMenuActions = { drink_boba: 'boba', eat_noodles: 'noodle', stretch: 'stretch' } as const;
 const contactProgress = 0.75;
 const minTapProgress = 0.94;
 const changeKeySeconds = 0.06;
@@ -275,6 +284,16 @@ async function startBearScene(
   const projectionLayer = document.querySelector<HTMLDivElement>('#key-projections')!;
   // The native button owns input and focus. The canvas also paints it for X11's native presentation.
   const restButton = document.querySelector<HTMLButtonElement>('#rest-reminder-acknowledge')!;
+  const remoteTools = document.querySelector<HTMLDivElement>('#remote-tools')!;
+  const remoteMenu = document.querySelector<HTMLDivElement>('#remote-menu')!;
+  const remoteCompose = document.querySelector<HTMLFormElement>('#remote-compose')!;
+  const remoteMessage = document.querySelector<HTMLInputElement>('#remote-message')!;
+  const remoteFeedback = document.querySelector<HTMLParagraphElement>('#remote-feedback')!;
+  let remoteSettings = emptyRemoteSettings;
+  let displayMode: RemoteDisplayMode = 'local';
+  const gapInSlots = () => (remoteSettings.characterGapPercent ?? 0) / 100;
+  const layoutWidthInSlots = () => displayMode === 'both' ? 2 + gapInSlots() : 1;
+  const slotWidth = () => canvas.width / layoutWidthInSlots();
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   positionRestReminderButton(restButton);
   const canvasProjections: CanvasKeyProjection[] = [];
@@ -360,6 +379,7 @@ async function startBearScene(
     try {
       const settings = await core.invoke<PetSettings>('get_pet_settings');
       inputEnabled = settings.inputEnabled;
+      remoteSettings = settings.remote ?? emptyRemoteSettings;
       if (settings.linuxInput !== undefined && settings.linuxInput !== 'wayland') {
         const buffer = document.createElement('canvas');
         const drawingContext = buffer.getContext('2d');
@@ -386,6 +406,10 @@ async function startBearScene(
     canvas.title = '按住头顶揉一揉，按住左脸颊捏一捏，拖动身体或键盘移动桌宠，右键打开桌宠菜单';
     canvas.addEventListener('contextmenu', (event) => {
       event.preventDefault();
+      if (isRemotePoint(event)) {
+        openRemoteMenu();
+        return;
+      }
       resetMouseButtons();
       clearMouseClickEffects(80);
       void core.invoke('open_pet_menu', { x: event.clientX, y: event.clientY }).catch((error: unknown) => {
@@ -453,6 +477,348 @@ async function startBearScene(
   let restReminder: RestReminder | null = null;
   let restDueAt = Infinity;
   let restTimer: number | undefined;
+
+  let remotePeer: ActivitySnapshot | null = null;
+  let remoteStatus: RemoteStatus = 'off';
+  let remotePoseAt = performance.now();
+  let remoteHit: HeadHitArea | null = null;
+  let pendingRemoteDrag: { pointerId: number; start: MousePosition } | null = null;
+  let remoteTimer: number | undefined;
+  let remoteTimerAt = Infinity;
+  let remotePreview: (RemoteGesture & {
+    pointerId: number;
+    start: MousePosition;
+    delivery?: ReturnType<RemoteClient['startGesture']>;
+    releasedAt?: number;
+  }) | null = null;
+  let incomingTouch: (
+    | { mode: 'legacy'; action: RemoteGesture['action']; startedAt: number }
+    | { mode: 'live'; id: string; action: RemoteGesture['action']; pose: GesturePose; target: GesturePose;
+        updatedAt: number; drawnAt: number; releasedAt?: number }
+  ) | null = null;
+  let bubble: { text: string; until: number } | null = null;
+  const queuedBubbles: { text: string; duration: number }[] = [];
+  let notice: { text: string; until: number } | null = null;
+  let remoteClickSuppressedUntil = 0;
+
+  function localSnapshot(): ActivitySnapshot {
+    const now = performance.now();
+    const typing = now - lastKeyPressAt < 650;
+    const idle = activeIdle?.kind;
+    const activity: Activity = idle === 'sleep' ? 'sleeping'
+      : idle === 'fishing' || idle === 'phone' ? 'slacking'
+      : typing ? 'typing' : mouseIdleTimer !== undefined ? 'mouse' : 'idle';
+    return {
+      activity, intensity: typing ? sweat ? 'high' : now - typingStartedAt > 450 ? 'medium' : 'low' : 'low',
+      characterId: character === '布布' ? 'bubu' : 'yier', dnd: remoteSettings.dnd,
+    };
+  }
+
+  function canReceiveRemoteAction(replacingFinishedGesture = false) {
+    // 已有的本地手势、提醒或主动点播优先。
+    return !isHidden() && exitStartedAt === null && entranceStartedAt === null && !characterSwitch
+      && !restReminder && !isManualInteractionActive() && (!incomingTouch || replacingFinishedGesture) && !headRubGesture
+      && !cheekPinchGesture && !pendingKeyTap;
+  }
+
+  const remoteClient = new RemoteClient({
+    getState: localSnapshot,
+    status(next) {
+      remoteStatus = next;
+      void tauri?.core.invoke('set_remote_status', { status: next }).catch(console.error);
+      invalidateRemote();
+    },
+    peer(next) {
+      if (remotePeer?.activity !== next?.activity || remotePeer?.characterId !== next?.characterId) {
+        remotePoseAt = performance.now();
+      }
+      remotePeer = next;
+      if (!next) {
+        resetRemotePresentation();
+        if (clearIncomingRemoteTouch()) scheduleMotion();
+      }
+      invalidateRemote();
+    },
+    action(action) {
+      if (!canReceiveRemoteAction()) return;
+      if (action === 'pat_head' || action === 'pinch_cheek') {
+        incomingTouch = { mode: 'legacy', action, startedAt: performance.now() };
+        updateSceneLabel();
+        invalidateRemote();
+      } else {
+        triggerInteraction(remoteMenuActions[action]);
+      }
+    },
+    gesture(frame) {
+      const now = performance.now();
+      if (frame.phase === 'start') {
+        // 已结束的长手势可能还在回弹，新手势可以接过这一帧。
+        const previous = incomingTouch;
+        const finished = previous?.mode === 'live'
+          && (previous.releasedAt !== undefined || now - previous.updatedAt >= gestureTimeoutMs);
+        if (!canReceiveRemoteAction(finished)) return;
+        const { x, y, amount } = frame;
+        incomingTouch = {
+          mode: 'live', id: frame.id, action: frame.action, pose: { x, y, amount }, target: { x, y, amount },
+          updatedAt: now, drawnAt: now,
+        };
+        updateSceneLabel();
+      } else {
+        if (incomingTouch?.mode !== 'live' || incomingTouch.id !== frame.id || incomingTouch.releasedAt !== undefined) return;
+        if (frame.phase === 'end') incomingTouch.releasedAt = now;
+        else {
+          incomingTouch.target = { x: frame.x, y: frame.y, amount: frame.amount };
+          incomingTouch.updatedAt = now;
+        }
+      }
+      invalidateRemote();
+    },
+    bubble(text, duration) {
+      if (displayMode === 'local' || isHidden()) return;
+      if (!bubble) bubble = { text, until: performance.now() + duration };
+      else if (queuedBubbles.length < 2) queuedBubbles.push({ text, duration });
+      invalidateRemote();
+    },
+    notice: showRemoteNotice,
+  });
+
+  function incomingTouchPose(touch: NonNullable<typeof incomingTouch>, now: number) {
+    if (touch.mode === 'legacy') {
+      const elapsed = now - touch.startedAt;
+      if (elapsed >= 900) return null;
+      const amount = Math.sin(Math.PI * elapsed / 900);
+      invalidateRemote(33);
+      return {
+        x: (touch.action === 'pinch_cheek' ? -35 : Math.sin(elapsed / 80) * 22) * amount,
+        y: 10 * amount, amount, returning: elapsed > 450,
+      };
+    }
+
+    // 丢失结束帧时也能回弹。接收端用本地时间平滑采样之间的位移，不依赖双方时钟。
+    if (touch.releasedAt === undefined && now - touch.updatedAt >= gestureTimeoutMs) touch.releasedAt = now;
+    if (touch.releasedAt !== undefined) {
+      const progress = Math.min(1, (now - touch.releasedAt) / 260);
+      if (progress >= 1) return null;
+      const strength = 1 - smoothStep(progress);
+      invalidateRemote(16);
+      return { x: touch.pose.x * strength, y: touch.pose.y * strength,
+        amount: touch.pose.amount * strength, returning: true };
+    }
+
+    const blend = 1 - Math.exp(-(now - touch.drawnAt) / 35);
+    touch.drawnAt = now;
+    let moving = false;
+    for (const key of ['x', 'y', 'amount'] as const) {
+      const difference = touch.target[key] - touch.pose[key];
+      if (Math.abs(difference) <= (key === 'amount' ? 0.01 : 0.25)) touch.pose[key] = touch.target[key];
+      else {
+        touch.pose[key] += difference * blend;
+        moving = true;
+      }
+    }
+    invalidateRemote(moving ? 16 : Math.max(1, touch.updatedAt + gestureTimeoutMs - now));
+    return { ...touch.pose, returning: false };
+  }
+
+  function clearIncomingRemoteTouch() {
+    if (!incomingTouch) return false;
+    incomingTouch = null;
+    updateSceneLabel();
+    return true;
+  }
+
+  function stopRemotePreview() {
+    remoteClient.finishGesture();
+    const pointerId = remotePreview?.pointerId ?? pendingRemoteDrag?.pointerId;
+    remotePreview = null;
+    pendingRemoteDrag = null;
+    if (pointerId !== undefined && canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+  }
+
+  function resetRemotePresentation() {
+    stopRemotePreview();
+    bubble = null;
+    queuedBubbles.length = 0;
+    notice = null;
+  }
+
+  function applyRemoteSettings(next: RemoteSettings) {
+    const previousMode = displayMode;
+    const previousWidth = layoutWidthInSlots();
+    remoteSettings = next;
+    displayMode = remoteConfigured(next) ? preferredRemoteDisplay(next) : 'local';
+    stage.classList.toggle('dual-pet', displayMode === 'both');
+    stage.classList.toggle('remote-only-pet', displayMode === 'remote');
+    stage.style.setProperty('--local-slot-width', `${100 / layoutWidthInSlots()}%`);
+    if (displayMode !== previousMode) {
+      // 角色改变位置时，结束旧命中区上的手势，但保留连接。
+      resetRemotePresentation();
+      closeRemoteTools();
+      clearKeyProjections();
+      if (displayMode === 'remote') status.setAttribute('aria-hidden', 'true');
+      else status.removeAttribute('aria-hidden');
+      updateSceneLabel();
+      scheduleMotion();
+    } else if (layoutWidthInSlots() !== previousWidth) {
+      // 间距变化时远端命中坐标已移动，结束旧手势但保留消息气泡和联机状态。
+      stopRemotePreview();
+      scheduleMotion();
+    }
+    if (next.dnd) {
+      if (clearIncomingRemoteTouch()) scheduleMotion();
+      bubble = null;
+      queuedBubbles.length = 0;
+    }
+    const dndButton = remoteMenu.querySelector<HTMLButtonElement>('[data-command="dnd"]')!;
+    dndButton.textContent = next.dnd ? '关闭免打扰' : '开启免打扰';
+    if (tauri) remoteClient.configure(next, !isHidden());
+    invalidateRemote();
+  }
+
+  function invalidateRemote(delay = 0) {
+    if (isHidden() || (displayMode === 'local' && !incomingTouch)) return;
+    const due = performance.now() + delay;
+    if (remoteTimer !== undefined && remoteTimerAt <= due) return;
+    window.clearTimeout(remoteTimer);
+    remoteTimerAt = due;
+    remoteTimer = window.setTimeout(() => {
+      remoteTimer = undefined;
+      remoteTimerAt = Infinity;
+      if (!isHidden()) render();
+    }, delay);
+  }
+
+  function renderRemote(now: number) {
+    if (displayMode === 'local' || exitStartedAt !== null) {
+      remoteHit = null;
+      return;
+    }
+    if (remotePreview?.releasedAt !== undefined) {
+      remotePreview.amount = Math.max(0, 1 - (now - remotePreview.releasedAt) / 260);
+      if (remotePreview.amount === 0) remotePreview = null;
+    }
+    if (bubble && now >= bubble.until) {
+      const next = queuedBubbles.shift();
+      bubble = next ? { text: next.text, until: now + next.duration } : null;
+    }
+    if (notice && now >= notice.until) notice = null;
+    const labels: Record<Activity, string> = {
+      idle: '在线', typing: '敲键中', mouse: '忙碌中', slacking: '摸鱼中', sleeping: '打盹中',
+    };
+    const badge = !remoteSettings.showRemoteBadge ? ''
+      : remotePeer ? (remotePeer.dnd ? '免打扰中' : labels[remotePeer.activity]) : remoteStatusLabel[remoteStatus];
+    const current = remotePeer?.characterId === 'yier' ? '一二' : remotePeer?.characterId === 'bubu' ? '布布'
+      : character === '一二' ? '布布' : '一二';
+    if (displayMode === 'remote') {
+      canvas.setAttribute('aria-label', `${current}，${badge || (remotePeer ? '在线' : '未连接')}`);
+    }
+    const overlay = notice ? { text: notice.text, opacity: 1 }
+      : bubble ? { text: bubble.text, opacity: Math.min(1, (bubble.until - now) / 400) } : null;
+    ctx.save();
+    ctx.setTransform(slotWidth() / scene.width, 0, 0, canvas.height / scene.height,
+      displayMode === 'both' ? slotWidth() * (1 + gapInSlots()) : 0, 0);
+    remoteHit = drawRemoteScene(ctx, now - remotePoseAt, remotePeer, current, remotePreview, badge, overlay, workstation);
+    ctx.restore();
+    if (remotePreview?.releasedAt !== undefined || (remotePeer && remotePeer.activity !== 'idle')) {
+      invalidateRemote(33);
+    } else {
+      // 文字静止时等到淡出或到期，无需持续请求动画帧。
+      const nextBubbleFrame = bubble ? Math.max(33, bubble.until - now - 400) : Infinity;
+      const nextFrame = Math.min(nextBubbleFrame, notice ? notice.until - now : Infinity);
+      if (Number.isFinite(nextFrame)) invalidateRemote(nextFrame);
+    }
+  }
+
+  function isRemotePoint(event: MouseEvent) {
+    if (displayMode !== 'both') return displayMode === 'remote';
+    const box = canvas.getBoundingClientRect();
+    const gap = gapInSlots();
+    // 宽松时中间空白可以用来拖动窗口，紧凑时两槽共享边缘以重叠区域中线分界。
+    const boundary = 1 + (gap < 0 ? gap / 2 : gap);
+    return event.clientX >= box.left + box.width * boundary / layoutWidthInSlots();
+  }
+
+  function showRemoteNotice(text: string) {
+    notice = { text, until: performance.now() + 2_000 };
+    invalidateRemote();
+    if (!remoteTools.hidden) {
+      remoteFeedback.textContent = text;
+      remoteFeedback.hidden = false;
+    }
+  }
+
+  function showRemoteTools(compose: boolean) {
+    if (displayMode === 'local') return;
+    remoteTools.hidden = false;
+    remoteMenu.hidden = compose;
+    remoteCompose.hidden = !compose;
+    remoteFeedback.hidden = true;
+    // X11 的原生帧覆盖 WebView，操作菜单期间临时呈现 WebView 自己的画面。
+    if (frameBuffer && nativeFrameVisible) clearNativeRemoteOverlay();
+    // 右键打开时焦点原先留在画布，移入面板才能直接用 Esc 关闭。
+    remoteTools.scrollTop = 0;
+    (compose ? remoteMessage : remoteMenu).focus({ preventScroll: true });
+  }
+
+  function openRemoteMenu() {
+    showRemoteTools(false);
+  }
+
+  function closeRemoteTools() {
+    if (remoteTools.hidden) return;
+    const restoreFocus = remoteTools.contains(document.activeElement) && document.hasFocus();
+    remoteTools.hidden = true;
+    remoteMessage.value = '';
+    if (restoreFocus) canvas.focus({ preventScroll: true });
+    invalidateRemote();
+  }
+
+  function clearNativeRemoteOverlay() {
+    if (!nativeFrameVisible) return;
+    nativeFrameVisible = false;
+    void tauri?.core.invoke('present_pet_frame', new ArrayBuffer(0)).catch(console.error);
+  }
+
+  remoteTools.addEventListener('click', event => {
+    const button = event.target instanceof Element ? event.target.closest('button') : null;
+    if (!button) return;
+    const action = button.dataset.action;
+    if (isAction(action)) {
+      const error = remoteClient.sendAction(action);
+      if (error) showRemoteNotice(error);
+      else closeRemoteTools();
+    } else if (button.dataset.command === 'compose') {
+      showRemoteTools(true);
+    } else if (button.dataset.command === 'close') {
+      closeRemoteTools();
+    } else if (button.dataset.command === 'settings') {
+      closeRemoteTools();
+      void tauri?.core.invoke('open_pet_settings').catch(() => showRemoteNotice('打开设置失败'));
+    } else if (button.dataset.command === 'reconnect') {
+      remoteClient.reconnect();
+      closeRemoteTools();
+    } else if (button.dataset.command === 'dnd') {
+      void tauri?.core.invoke('set_remote_settings', { remote: { ...remoteSettings, dnd: !remoteSettings.dnd } })
+        .catch(() => showRemoteNotice('保存免打扰设置失败'));
+    }
+  });
+  remoteCompose.addEventListener('submit', event => {
+    event.preventDefault();
+    const error = remoteClient.sendBubble(remoteMessage.value.trim());
+    if (error) showRemoteNotice(error);
+    else closeRemoteTools();
+  });
+  remoteTools.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeRemoteTools();
+    }
+  });
+  canvas.addEventListener('dblclick', event => {
+    if (!isRemotePoint(event) || performance.now() < remoteClickSuppressedUntil) return;
+    if (!remotePeer) showRemoteNotice('伙伴当前不在线');
+    else showRemoteTools(true);
+  });
 
   function clearRestTimer(): void {
     window.clearTimeout(restTimer);
@@ -764,12 +1130,27 @@ async function startBearScene(
   }
 
   function render(): void {
-    drawFrame();
+    if (displayMode !== 'local') {
+      if (frameBuffer) ctx.reset?.();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      ctx.beginPath();
+      // 只看伙伴时本地动画继续推进，联机活动状态仍会更新。
+      ctx.rect(0, 0, displayMode === 'both' ? slotWidth() : 0, canvas.height);
+      ctx.clip();
+      drawFrame();
+      ctx.restore();
+    } else {
+      drawFrame();
+    }
+    renderRemote(performance.now());
+    if (remoteSettings.enabled) remoteClient.publish();
     syncPassThroughHover();
     if (frameBuffer) {
       if (canvasProjections.length) {
         ctx.save();
-        ctx.setTransform(canvas.width / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
+        ctx.setTransform(slotWidth() / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
         drawCanvasKeyProjections(ctx, canvasProjections, performance.now());
         ctx.restore();
       }
@@ -780,7 +1161,7 @@ async function startBearScene(
   }
 
   function queueNativeFrame(): void {
-    if (!tauri || !frameBuffer || !nativeFrameEnabled || isHidden()) return;
+    if (!tauri || !frameBuffer || !nativeFrameEnabled || isHidden() || !remoteTools.hidden) return;
     nativeFrameDirty = true;
     if (nativeFrameTimer !== undefined || nativeFramePending) return;
 
@@ -791,7 +1172,7 @@ async function startBearScene(
   }
 
   async function sendNativeFrame(): Promise<void> {
-    if (!tauri || !frameBuffer || !nativeFrameDirty) return;
+    if (!tauri || !frameBuffer || !nativeFrameDirty || !remoteTools.hidden) return;
     nativeFrameDirty = false;
     nativeFramePending = true;
     try {
@@ -805,6 +1186,7 @@ async function startBearScene(
       packet.set(rgba, 9);
       await tauri.core.invoke('present_pet_frame', packet.buffer);
       nativeFrameVisible = true;
+      if (!remoteTools.hidden) clearNativeRemoteOverlay();
     } catch (error) {
       nativeFrameEnabled = false;
       console.error('呈现桌宠帧失败', error);
@@ -819,9 +1201,9 @@ async function startBearScene(
 
   function drawFrame(): void {
     const now = performance.now();
-    if (frameBuffer) ctx.reset?.();
-    ctx.setTransform(canvas.width / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
-    ctx.clearRect(0, 0, scene.width, scene.height);
+    if (frameBuffer && displayMode === 'local') ctx.reset?.();
+    ctx.setTransform(slotWidth() / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
+    if (displayMode === 'local') ctx.clearRect(0, 0, scene.width, scene.height);
     if (exitStartedAt !== null) {
       const elapsed = Math.min(now - exitStartedAt, exitMs);
       headHitArea = null;
@@ -862,6 +1244,18 @@ async function startBearScene(
       fishingFrameVisible = false;
       drawCharacterSwitch(ctx, now - characterSwitch.startedAt, character, characterSwitch.to, facing, workstation);
       return;
+    }
+    if (incomingTouch) {
+      const touch = incomingTouch;
+      const pose = incomingTouchPose(touch, now);
+      if (pose) {
+        fishingFrameVisible = false;
+        headHitArea = touch.action === 'pinch_cheek'
+          ? drawCheekPinchFrame(ctx, workstation, character, pose)
+          : drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, pose, sweatMotion);
+        return;
+      }
+      clearIncomingRemoteTouch();
     }
     if (cheekPinch.amount > 0) {
       fishingFrameVisible = false;
@@ -940,6 +1334,7 @@ async function startBearScene(
     const label = exitStartedAt !== null ? `${character}正在蹬桌下班`
       : entranceStartedAt !== null ? `${character}正在从键盘后粗现`
       : characterSwitch ? `${character}正在交接给${characterSwitch.to}`
+      : incomingTouch ? `${character}正在被伙伴${incomingTouch.action === 'pat_head' ? '揉头' : '捏脸'}`
       : cheekPinchGesture ? `${character}正在被捏脸`
       : activeIdle === null ? `${character}坐在键盘和鼠标前` : `${character}${idleDescriptions[activeIdle.kind]}`;
     canvas.setAttribute('aria-label', label);
@@ -1076,7 +1471,11 @@ async function startBearScene(
 
   function resizeCanvas(): void {
     const box = canvas.getBoundingClientRect();
-    const scale = Math.min(window.devicePixelRatio || 1, 2);
+    const displayScale = Math.min(window.devicePixelRatio || 1, 2);
+    // 双角色加宽时，X11 的原生帧仍不能超过 Rust IPC 接受的 2048 像素。
+    const scale = frameBuffer
+      ? Math.min(displayScale, 2048 / Math.max(1, box.width, box.height))
+      : displayScale;
     const width = Math.max(1, Math.round(box.width * scale));
     const height = Math.max(1, Math.round(box.height * scale));
     if (canvas.width !== width) canvas.width = width;
@@ -1315,7 +1714,7 @@ async function startBearScene(
     noteHandKey(key, motion.expandedMousePaw);
     motions.delete(key);
     motions.set(key, motion);
-    if (projectionEnabled && !fishingFrameVisible && !characterSwitch && entranceStartedAt === null) {
+    if (displayMode !== 'remote' && projectionEnabled && !fishingFrameVisible && !characterSwitch && entranceStartedAt === null) {
       if (frameBuffer && nativeFrameEnabled) {
         addCanvasKeyProjection(canvasProjections, key, character, workstation.devicesFacePet, workstation.keyboardLayout);
       } else {
@@ -1340,7 +1739,7 @@ async function startBearScene(
   }
 
   window.addEventListener('keydown', (event) => {
-    if (!inputEnabled || exitStartedAt !== null) return;
+    if (!inputEnabled || exitStartedAt !== null || (event.target instanceof Node && remoteTools.contains(event.target))) return;
     recordActivity();
     if (isManualInteractionActive()) return;
     if (event.target instanceof Element && header.contains(event.target)
@@ -1352,7 +1751,7 @@ async function startBearScene(
   });
 
   window.addEventListener('keyup', (event) => {
-    if (!inputEnabled || exitStartedAt !== null) return;
+    if (!inputEnabled || exitStartedAt !== null || (event.target instanceof Node && remoteTools.contains(event.target))) return;
     recordActivity();
     const source = `key:${event.code}`;
     if (!inputs.has(source)) return;
@@ -1404,7 +1803,7 @@ async function startBearScene(
       // 换算桌面上的相对位移，在键盘左侧给鼠标留一小块活动范围；键鼠反向时轨迹同步旋转 180°。
       const home = mouseHomeFor(workstation.keyboardLayout);
       const direction = workstation.devicesFacePet ? -1 : 1;
-      const dx = direction * deltaX * scene.width / Math.max(1, canvas.clientWidth) * 0.18;
+      const dx = direction * deltaX * scene.width / Math.max(1, canvas.clientWidth / layoutWidthInSlots()) * 0.18;
       const dy = direction * deltaY * scene.height / Math.max(1, canvas.clientHeight) * 0.18;
       mouse.x = Math.max(home.x - 10, Math.min(home.x + 10, mouse.x + dx));
       mouse.y = Math.max(home.y - 12, Math.min(home.y + 12, mouse.y + dy));
@@ -1414,6 +1813,32 @@ async function startBearScene(
   }
 
   window.addEventListener('pointermove', (event) => {
+    if (pendingRemoteDrag?.pointerId === event.pointerId) {
+      if ((event.buttons & 1) === 0) finishRemoteDrag();
+      else if (movedPastTap(event, pendingRemoteDrag.start)) {
+        finishRemoteDrag();
+        startPetDragging();
+      }
+      return;
+    }
+    if (remotePreview?.pointerId === event.pointerId && remotePreview.releasedAt === undefined) {
+      const point = scenePoint(event);
+      const dx = point.x - remotePreview.start.x;
+      const dy = point.y - remotePreview.start.y;
+      const distance = Math.hypot(dx, dy);
+      const scale = Math.max(1, distance / gestureRadius);
+      remotePreview.x = dx / scale;
+      remotePreview.y = dy / scale;
+      remotePreview.amount = Math.min(1, distance / 20);
+      if (!remotePreview.delivery && distance >= 7) {
+        remotePreview.delivery = remoteClient.startGesture(remotePreview.action, remotePreview);
+        remoteClickSuppressedUntil = performance.now() + 450;
+      } else if (remotePreview.delivery === 'live') {
+        remoteClient.moveGesture(remotePreview);
+      }
+      invalidateRemote();
+      return;
+    }
     if (event.pointerType !== 'mouse' || !inputEnabled) return;
     recordActivity();
     if (isManualInteractionActive()) return;
@@ -1474,19 +1899,19 @@ async function startBearScene(
     scheduleMotion();
   });
 
-  function scenePoint(event: PointerEvent): MousePosition {
+  function scenePoint(event: MouseEvent): MousePosition {
     const box = canvas.getBoundingClientRect();
     return {
-      x: (event.clientX - box.left) * scene.width / box.width,
+      x: (event.clientX - box.left) * scene.width * layoutWidthInSlots() / box.width,
       y: (event.clientY - box.top) * scene.height / box.height,
     };
   }
 
-  function hitTestHead(path: Path2D | undefined, point: MousePosition): boolean {
-    if (!headHitArea || !path) return false;
+  function hitTestHead(path: Path2D | undefined, point: MousePosition, area = headHitArea): boolean {
+    if (!area || !path) return false;
     ctx.save();
-    ctx.setTransform(headHitArea.transform);
-    const hit = ctx.isPointInPath(path, point.x * canvas.width / scene.width, point.y * canvas.height / scene.height);
+    ctx.setTransform(area.transform);
+    const hit = ctx.isPointInPath(path, point.x * slotWidth() / scene.width, point.y * canvas.height / scene.height);
     ctx.restore();
     return hit;
   }
@@ -1538,6 +1963,12 @@ async function startBearScene(
     return Math.hypot(event.clientX - start.x, event.clientY - start.y) >= windowDragThreshold;
   }
 
+  function finishRemoteDrag() {
+    const drag = pendingRemoteDrag;
+    pendingRemoteDrag = null;
+    if (drag && canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId);
+  }
+
   function finishKeyTap(tapped: boolean): void {
     if (!pendingKeyTap) return;
     const { pointerId, key } = pendingKeyTap;
@@ -1554,6 +1985,25 @@ async function startBearScene(
 
   canvas.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null) return;
+    if (!remoteTools.hidden) closeRemoteTools();
+    if (isRemotePoint(event)) {
+      if (event.isPrimary && event.pointerType === 'mouse' && remoteHit && remotePeer) {
+        const point = scenePoint(event);
+        const action = hitTestHead(remoteHit.cheek, point, remoteHit) ? 'pinch_cheek'
+          : hitTestHead(remoteHit.path, point, remoteHit) ? 'pat_head' : null;
+        if (action) {
+          remotePreview = { action, pointerId: event.pointerId, start: point, x: 0, y: 0, amount: 0 };
+          canvas.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
+      if (displayMode === 'remote' && event.isPrimary && event.pointerType === 'mouse') {
+        pendingRemoteDrag = { pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY } };
+        canvas.setPointerCapture(event.pointerId);
+      }
+      return;
+    }
+    if (clearIncomingRemoteTouch()) scheduleMotion();
     if (!inputEnabled || isManualInteractionActive()) {
       if (event.isPrimary) startPetDragging();
       return;
@@ -1600,6 +2050,25 @@ async function startBearScene(
     }
   });
   const endPointer = (event: PointerEvent) => {
+    if (pendingRemoteDrag?.pointerId === event.pointerId) {
+      finishRemoteDrag();
+      return;
+    }
+    const preview = remotePreview;
+    if (preview?.pointerId === event.pointerId && preview.releasedAt === undefined) {
+      // 实时手势已在移动时发出；取消捕获也要结束。旧版本才在松开时发送一次动作。
+      if (preview.delivery) remoteClickSuppressedUntil = performance.now() + 450;
+      if (preview.delivery === 'live') remoteClient.finishGesture();
+      if (preview.delivery === 'legacy' && event.type === 'pointerup' && event.button === 0) {
+        const error = remoteClient.sendAction(preview.action);
+        if (error) showRemoteNotice(error);
+      }
+      if (preview.amount > 0) preview.releasedAt = performance.now();
+      else remotePreview = null;
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      invalidateRemote();
+      return;
+    }
     if (cheekPinchGesture?.pointerId === event.pointerId && stopCheekPinch()) scheduleMotion();
     if (headRubGesture?.pointerId === event.pointerId && stopHeadRub()) scheduleMotion();
     if (pendingKeyTap?.pointerId === event.pointerId) {
@@ -1614,6 +2083,8 @@ async function startBearScene(
   window.addEventListener('pointerup', endPointer);
   window.addEventListener('pointercancel', endPointer);
   window.addEventListener('pointerdown', (event) => {
+    if (event.target instanceof Node && remoteTools.contains(event.target)) return;
+    if (event.target === canvas && isRemotePoint(event)) return;
     recordActivity();
     if (nativeMouse || event.pointerType !== 'mouse' || !inputEnabled || exitStartedAt !== null || isManualInteractionActive()) return;
     if (event.target instanceof Element && header.contains(event.target)) return;
@@ -1669,6 +2140,7 @@ async function startBearScene(
 
   window.addEventListener('blur', () => resetInput());
   if (petWindow) {
+    void petWindow.listen<RemoteSettings>('remote-settings', ({ payload }) => applyRemoteSettings(payload)).catch(console.error);
     void petWindow.listen<boolean>('pet-input-enabled', ({ payload }) => {
       if (inputEnabled === payload) return;
       inputEnabled = payload;
@@ -1746,6 +2218,8 @@ async function startBearScene(
       clearKeyProjections();
       clearMouseClickEffects();
       exitStartedAt = performance.now();
+      closeRemoteTools();
+      remoteClient.configure(remoteSettings, false);
       clearRestTimer();
       syncPassThroughHover();
       updateSceneLabel();
@@ -1754,7 +2228,11 @@ async function startBearScene(
     window.addEventListener('focus', () => resetInput(false));
   }
   function syncVisibility(): void {
+    if (tauri) remoteClient.configure(remoteSettings, !isHidden() && exitStartedAt === null);
     if (isHidden()) {
+      closeRemoteTools();
+      window.clearTimeout(remoteTimer);
+      remoteTimer = undefined;
       if (frameId !== null) {
         cancelAnimationFrame(frameId);
         frameId = null;
@@ -1791,6 +2269,7 @@ async function startBearScene(
   window.addEventListener('resize', resizeCanvas);
   redrawWhenExitLoads(render);
   restartRestTimer(performance.now());
+  applyRemoteSettings(remoteSettings);
   updateSceneLabel();
   resizeCanvas();
   if (entranceStartedAt !== null) scheduleMotion();

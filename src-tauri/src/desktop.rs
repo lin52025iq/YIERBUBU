@@ -27,6 +27,7 @@ use crate::pet_input::macos::{self, InputStatus};
 
 const SCALE_RANGE: std::ops::RangeInclusive<u16> = 25..=150;
 const OPACITY_RANGE: std::ops::RangeInclusive<u16> = 10..=100;
+const CHARACTER_GAP_RANGE: std::ops::RangeInclusive<i16> = -15..=35;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const PASS_THROUGH_POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[cfg(any(windows, target_os = "macos"))]
@@ -156,6 +157,8 @@ struct Position {
 #[serde(default)]
 struct SavedSettings {
     preferences: Preferences,
+    #[serde(default, deserialize_with = "read_remote_settings")]
+    remote: RemoteSettings,
     position: Option<Position>,
     click_through: bool,
     ignored_update_version: Option<String>,
@@ -163,6 +166,116 @@ struct SavedSettings {
     macos_input_paused: bool,
     #[cfg(target_os = "macos")]
     macos_over_fullscreen: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteDisplayMode {
+    Both,
+    Local,
+    Remote,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteSettings {
+    enabled: bool,
+    server_url: String,
+    room_id: String,
+    room_key: String,
+    client_id: String,
+    dnd: bool,
+    show_remote_badge: bool,
+    show_remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_mode: Option<RemoteDisplayMode>,
+    character_gap_percent: i16,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: String::new(),
+            room_id: String::new(),
+            room_key: String::new(),
+            client_id: String::new(),
+            dnd: false,
+            show_remote_badge: true,
+            show_remote: true,
+            display_mode: None,
+            character_gap_percent: 0,
+        }
+    }
+}
+
+impl RemoteSettings {
+    fn shows_both(&self) -> bool {
+        // 沿用旧版的显示伙伴开关，未开启联机时窗口保持单角色尺寸。
+        self.enabled
+            && self
+                .display_mode
+                .map_or(self.show_remote, |mode| mode == RemoteDisplayMode::Both)
+    }
+
+    fn window_width_percent(&self) -> i16 {
+        if self.shows_both() {
+            200 + self.character_gap_percent
+        } else {
+            100
+        }
+    }
+
+    fn valid(&self) -> bool {
+        fn token(value: &str, min: usize, max: usize) -> bool {
+            (min..=max).contains(&value.len())
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        }
+        if self.server_url.len() > 2048
+            || self.room_id.len() > 64
+            || self.room_key.len() > 128
+            || self.client_id.len() > 128
+        {
+            return false;
+        }
+        if !self.enabled {
+            return true;
+        }
+        let Ok(url) = tauri::Url::parse(&self.server_url) else {
+            return false;
+        };
+        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        (url.scheme() == "wss" || (url.scheme() == "ws" && loopback))
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && token(&self.room_id, 8, 64)
+            && token(&self.room_key, 16, 128)
+            && token(&self.client_id, 16, 128)
+    }
+}
+
+fn read_remote_settings<'de, D>(deserializer: D) -> Result<RemoteSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // 远程配置损坏时仅重置联机设置，保留旧版角色、位置和透明度。
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<RemoteSettings>(value)
+        .ok()
+        .filter(RemoteSettings::valid)
+        .map(|mut remote| {
+            remote.character_gap_percent = remote.character_gap_percent.clamp(
+                *CHARACTER_GAP_RANGE.start(),
+                *CHARACTER_GAP_RANGE.end(),
+            );
+            remote
+        })
+        .unwrap_or_default())
 }
 
 struct SettingsFile {
@@ -217,6 +330,7 @@ pub struct Desktop {
     file: Mutex<SettingsFile>,
     base_size: LogicalSize<f64>,
     settings_window: Mutex<()>,
+    remote_status: Mutex<String>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     visible: AtomicBool,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -248,8 +362,10 @@ pub struct Desktop {
 impl Desktop {
     fn size(&self, scale: u16) -> LogicalSize<f64> {
         let factor = f64::from(scale) / 100.0;
+        let file = self.file.lock().unwrap();
+        let width_factor = f64::from(file.saved.remote.window_width_percent()) / 100.0;
         LogicalSize::new(
-            self.base_size.width * factor,
+            self.base_size.width * factor * width_factor,
             self.base_size.height * factor,
         )
     }
@@ -342,6 +458,8 @@ pub struct AutostartState {
 pub struct PetSettings {
     app_version: String,
     preferences: Preferences,
+    remote: RemoteSettings,
+    remote_status: String,
     input_enabled: bool,
     autostart: bool,
     #[cfg(windows)]
@@ -373,9 +491,15 @@ pub fn get_pet_settings(app: AppHandle, desktop: State<'_, Desktop>) -> PetSetti
     };
     #[cfg(target_os = "macos")]
     let over_fullscreen = desktop.file.lock().unwrap().saved.macos_over_fullscreen;
+    let (preferences, remote) = {
+        let file = desktop.file.lock().unwrap();
+        (file.saved.preferences, file.saved.remote.clone())
+    };
     PetSettings {
         app_version: app.package_info().version.to_string(),
-        preferences: desktop.file.lock().unwrap().saved.preferences,
+        preferences,
+        remote,
+        remote_status: desktop.remote_status.lock().unwrap().clone(),
         input_enabled: desktop.input_enabled(),
         #[cfg(windows)]
         autostart: autostart_state.enabled,
@@ -396,6 +520,117 @@ pub fn get_pet_settings(app: AppHandle, desktop: State<'_, Desktop>) -> PetSetti
             .try_state::<crate::pet_input::linux::PetInput>()
             .map(|input| input.status())
             .unwrap_or(crate::pet_input::linux::InputStatus::Unavailable),
+    }
+}
+
+#[tauri::command]
+pub fn set_remote_settings(
+    app: AppHandle,
+    desktop: State<'_, Desktop>,
+    mut remote: RemoteSettings,
+) -> Result<(), String> {
+    if !remote.valid() {
+        return Err("请检查服务器地址和配对码".into());
+    }
+    update_remote_settings(&app, &desktop, false, |current| {
+        // 保存配对表单或切换免打扰时，保留独立保存的显示偏好。
+        remote.character_gap_percent = current.character_gap_percent;
+        if current.display_mode.is_some() {
+            remote.display_mode = current.display_mode;
+            remote.show_remote = current.show_remote;
+        }
+        remote
+    })
+}
+
+#[tauri::command]
+pub fn set_remote_display_mode(
+    app: AppHandle,
+    desktop: State<'_, Desktop>,
+    mode: RemoteDisplayMode,
+) -> Result<(), String> {
+    update_remote_settings(&app, &desktop, false, |current| RemoteSettings {
+        display_mode: Some(mode),
+        show_remote: mode != RemoteDisplayMode::Local,
+        ..current.clone()
+    })
+}
+
+#[tauri::command]
+pub fn set_remote_character_gap(
+    app: AppHandle,
+    desktop: State<'_, Desktop>,
+    percent: i16,
+) -> Result<(), String> {
+    if !CHARACTER_GAP_RANGE.contains(&percent) {
+        return Err("角色间距超出范围".into());
+    }
+    update_remote_settings(&app, &desktop, true, |current| RemoteSettings {
+        character_gap_percent: percent,
+        ..current.clone()
+    })
+}
+
+fn update_remote_settings(
+    app: &AppHandle,
+    desktop: &Desktop,
+    defer_save: bool,
+    update: impl FnOnce(&RemoteSettings) -> RemoteSettings,
+) -> Result<(), String> {
+    let (remote, scale, resized) = {
+        let mut file = desktop.file.lock().unwrap();
+        let remote = update(&file.saved.remote);
+        let resized = file.saved.remote.window_width_percent() != remote.window_width_percent();
+        let previous = std::mem::replace(&mut file.saved.remote, remote.clone());
+        if defer_save {
+            // 滑块连续更新窗口，停止拖动后再沿用现有合并写入机制。
+            schedule_settings_save(app, &mut file);
+        } else {
+            if let Err(error) = file.save() {
+                file.saved.remote = previous;
+                return Err(error.to_string());
+            }
+            if let Some(task) = file.pending_save.take() {
+                task.abort();
+            }
+        }
+        (remote, file.saved.preferences.scale, resized)
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        if resized {
+            // 即使窗口调整失败，前端也要同步内存中的显示设置。
+            if let Err(error) = resize_window(&window, desktop.size(scale)) {
+                eprintln!("调整桌宠窗口失败: {error}");
+            }
+        }
+        let _ = window.emit("remote-settings", &remote);
+    }
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.emit("remote-settings", &remote);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_remote_status(window: WebviewWindow, desktop: State<'_, Desktop>, status: String) {
+    if window.label() != "main"
+        || !matches!(
+            status.as_str(),
+            "off"
+                | "connecting"
+                | "waiting"
+                | "online"
+                | "reconnecting"
+                | "authFailed"
+                | "full"
+                | "unavailable"
+        )
+    {
+        return;
+    }
+    *desktop.remote_status.lock().unwrap() = status.clone();
+    if let Some(settings) = window.app_handle().get_webview_window("settings") {
+        let _ = settings.emit("remote-status", status);
     }
 }
 
@@ -781,6 +1016,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         file: Mutex::new(file),
         base_size: LogicalSize::new(config.width, config.height),
         settings_window: Mutex::new(()),
+        remote_status: Mutex::new("off".into()),
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         visible: AtomicBool::new(true),
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

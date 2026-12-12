@@ -316,3 +316,27 @@ h2 {
   margin: 12px 0 0;
   color: #9c322e;
 }
+
+
+.remote-setting-field {
+  display: block;
+  margin: 8px 0 4px;
+}
+
+.remote-setting-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid #cdbfb4;
+  border-radius: 6px;
+  background: #fffdfa;
+  color: inherit;
+  font: inherit;
+}
+
+.remote-setting-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}

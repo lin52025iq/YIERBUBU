@@ -4,26 +4,15 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{async_runtime, AppHandle, Emitter, Manager, State, Url, WebviewWindowBuilder};
+use tauri::{async_runtime, AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::desktop::{self, Desktop, UpdateMode};
-
-pub const GITCODE_MANIFEST_URL: &str =
-    "https://raw.gitcode.com/RedIce007/YIERBUBU/raw/main/updater/latest-gitcode.json";
-pub const GITHUB_MANIFEST_URL: &str =
-    "https://github.com/RedIce007/YIERBUBU/releases/latest/download/latest.json";
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTO_CHECK_DELAY: Duration = Duration::from_secs(3);
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(60);
 const CHECK_FAILED_MESSAGE: &str = "检查更新失败，请检查网络后重试";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpdateSource {
-    GitCode,
-    GitHub,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +46,6 @@ pub enum ManualCheckResult {
 
 struct PendingUpdate {
     update: Update,
-    source: UpdateSource,
     prompt: UpdatePromptState,
 }
 
@@ -101,57 +89,36 @@ fn should_skip_auto_update(target_version: &str, ignored_version: Option<&str>) 
     })
 }
 
-fn build_endpoint_updater(
-    app: &AppHandle,
-    endpoint: &str,
-) -> Result<tauri_plugin_updater::Updater, String> {
-    let url = Url::parse(endpoint).map_err(|error| format!("invalid update URL: {error}"))?;
-    let mut builder = app
-        .updater_builder()
-        .endpoints(vec![url])
-        .map_err(|error| error.to_string())?
-        .timeout(CHECK_TIMEOUT);
-
+async fn check_github_release(app: &AppHandle) -> Result<Option<Update>, String> {
+    let configured = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("pubkey"))
+        .and_then(|key| key.as_str())
+        .is_some_and(|key| !key.trim().is_empty());
+    // 开发构建可以没有自己的更新公钥，避免向用户提供无法验证的更新。
+    if !configured {
+        return Err("此安装包未配置更新签名，请从 GitHub Releases 下载新版。".into());
+    }
+    let builder = app.updater_builder().timeout(CHECK_TIMEOUT);
     #[cfg(windows)]
-    {
+    let builder = {
         let app_handle = app.clone();
-        builder = builder.on_before_exit(move || {
+        builder.on_before_exit(move || {
             desktop::prepare_for_update_exit(&app_handle);
             app_handle.cleanup_before_exit();
-        });
-    }
-
-    builder.build().map_err(|error| error.to_string())
-}
-
-async fn check_single_source(
-    app: &AppHandle,
-    source: UpdateSource,
-    endpoint: &str,
-) -> Result<Option<Update>, String> {
-    let updater = build_endpoint_updater(app, endpoint)?;
+        })
+    };
+    let updater = builder.build().map_err(|error| error.to_string())?;
     match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
         Ok(Ok(update)) => Ok(update),
-        Ok(Err(error)) => Err(format!("{source:?} update check failed: {error}")),
-        Err(_) => Err(format!("{source:?} update check timed out")),
-    }
-}
-
-async fn check_with_fallback(app: &AppHandle) -> Result<Option<(UpdateSource, Update)>, String> {
-    match check_single_source(app, UpdateSource::GitCode, GITCODE_MANIFEST_URL).await {
-        Ok(Some(update)) => Ok(Some((UpdateSource::GitCode, update))),
-        Ok(None) => Ok(None),
-        Err(gitcode_error) => {
-            eprintln!("{gitcode_error}; falling back to GitHub");
-            match check_single_source(app, UpdateSource::GitHub, GITHUB_MANIFEST_URL).await {
-                Ok(Some(update)) => Ok(Some((UpdateSource::GitHub, update))),
-                Ok(None) => Ok(None),
-                Err(github_error) => {
-                    eprintln!("{github_error}");
-                    Err(CHECK_FAILED_MESSAGE.into())
-                }
-            }
+        Ok(Err(error)) => {
+            eprintln!("GitHub update check failed: {error}");
+            Err(CHECK_FAILED_MESSAGE.into())
         }
+        Err(_) => Err(CHECK_FAILED_MESSAGE.into()),
     }
 }
 
@@ -212,7 +179,7 @@ pub fn schedule_startup_check(app: &AppHandle) {
         if manager.is_busy() {
             return;
         }
-        let Ok(Some((source, update))) = check_with_fallback(&app).await else {
+        let Ok(Some(update)) = check_github_release(&app).await else {
             return;
         };
 
@@ -235,7 +202,6 @@ pub fn schedule_startup_check(app: &AppHandle) {
             let mut pending = manager.pending.lock().unwrap();
             *pending = Some(PendingUpdate {
                 update,
-                source,
                 prompt: prompt.clone(),
             });
         }
@@ -263,8 +229,8 @@ pub async fn check_for_updates(app: AppHandle) -> ManualCheckResult {
         }
     }
 
-    match check_with_fallback(&app).await {
-        Ok(Some((source, update))) => {
+    match check_github_release(&app).await {
+        Ok(Some(update)) => {
             let version = update.version.clone();
             let prompt = UpdatePromptState {
                 current_version: update.current_version.clone(),
@@ -280,7 +246,6 @@ pub async fn check_for_updates(app: AppHandle) -> ManualCheckResult {
                 let mut pending = manager.pending.lock().unwrap();
                 *pending = Some(PendingUpdate {
                     update,
-                    source,
                     prompt: prompt.clone(),
                 });
             }
@@ -420,49 +385,9 @@ fn update_prompt_phase(
     }
 }
 
-async fn download_with_fallback(
-    app: &AppHandle,
-    mut update: Update,
-    source: UpdateSource,
-    target_version: &str,
-) -> Result<(Update, Vec<u8>), String> {
-    match download_update_bytes(app, &update).await {
-        Ok(bytes) => Ok((update, bytes)),
-        Err(primary_error) if source == UpdateSource::GitCode => {
-            eprintln!("GitCode download failed ({primary_error}); falling back to GitHub");
-            update_prompt_phase(app, UpdatePhase::Downloading, Some(0), Some(None), None);
-            let Some(github_update) =
-                check_single_source(app, UpdateSource::GitHub, GITHUB_MANIFEST_URL).await?
-            else {
-                return Err("GitHub fallback returned no update".into());
-            };
-            if !normalize_version(&github_update.version)
-                .eq_ignore_ascii_case(normalize_version(target_version))
-            {
-                return Err(format!(
-                    "GitHub fallback version {} does not match {}",
-                    github_update.version, target_version
-                ));
-            }
-            update = github_update;
-            {
-                let manager = app.state::<UpdaterManager>();
-                let mut pending = manager.pending.lock().unwrap();
-                if let Some(entry) = pending.as_mut() {
-                    entry.update = update.clone();
-                    entry.source = UpdateSource::GitHub;
-                }
-            }
-            let bytes = download_update_bytes(app, &update).await?;
-            Ok((update, bytes))
-        }
-        Err(error) => Err(error),
-    }
-}
-
 #[tauri::command]
 pub async fn install_pending_update(app: AppHandle) -> Result<(), String> {
-    let (update, source, target_version) = {
+    let update = {
         let manager = app.state::<UpdaterManager>();
         let mut pending = manager.pending.lock().unwrap();
         let Some(entry) = pending.as_mut() else {
@@ -480,15 +405,11 @@ pub async fn install_pending_update(app: AppHandle) -> Result<(), String> {
         entry.prompt.error = None;
         let state = entry.prompt.clone();
         emit_update_state(&app, &state);
-        (
-            entry.update.clone(),
-            entry.source,
-            entry.prompt.version.clone(),
-        )
+        entry.update.clone()
     };
 
-    let (update, bytes) = match download_with_fallback(&app, update, source, &target_version).await {
-        Ok(result) => result,
+    let bytes = match download_update_bytes(&app, &update).await {
+        Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("Update download failed: {error}");
             let message = "下载更新失败，请检查网络后重试。".to_string();

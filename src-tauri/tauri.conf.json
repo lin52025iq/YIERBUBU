@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "YIERBUBU",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "identifier": "local.yierbubu.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -76,10 +76,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVEOENCNThGNzI2MkJCNTIKUldSU3UySnlqN1dNWFdGbnZuZkVQWUk2L292RmVMYXFTN2RnZHlUYytlNlBIbkNXZFhxSEVwNUkK",
+      "pubkey": "",
       "endpoints": [
-        "https://raw.gitcode.com/RedIce007/YIERBUBU/raw/main/updater/latest-gitcode.json",
-        "https://github.com/RedIce007/YIERBUBU/releases/latest/download/latest.json"
+        "https://github.com/lin52025iq/YIERBUBU/releases/latest/download/latest.json"
       ]
     }
   },

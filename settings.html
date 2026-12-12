@@ -100,6 +100,41 @@
             </div>
             <p id="linux-input-status" role="status" hidden></p>
           </section>
+          <section aria-labelledby="remote-title">
+            <h2 id="remote-title">远程陪伴</h2>
+            <label class="switch-row">开启远程陪伴<input type="checkbox" id="remote-enabled"></label>
+            <label class="remote-setting-field" for="remote-server">中继服务器地址</label>
+            <input class="remote-setting-input" type="text" id="remote-server" placeholder="wss://你的服务器/ws" autocomplete="off" spellcheck="false">
+            <label class="remote-setting-field" for="remote-invite">配对码</label>
+            <input class="remote-setting-input" type="text" id="remote-invite" autocomplete="off" spellcheck="false">
+            <div class="remote-setting-buttons">
+              <button type="button" id="remote-generate">生成配对码</button>
+              <button type="button" id="remote-save">保存联机设置</button>
+            </div>
+            <p>双方填写相同的服务器地址和配对码。请只把配对码发给伙伴。</p>
+            <label class="switch-row">
+              联机时显示
+              <select id="remote-display">
+                <option value="both">显示双方</option>
+                <option value="local">只显示自己</option>
+                <option value="remote">只显示对方</option>
+              </select>
+            </label>
+            <div class="range-row">
+              <div class="range-heading">
+                <label for="remote-character-gap">角色间距</label>
+                <output id="remote-character-gap-value" for="remote-character-gap" aria-live="off">默认</output>
+              </div>
+              <input type="range" id="remote-character-gap" min="-15" max="35" step="1" value="0"
+                aria-valuetext="默认" aria-describedby="remote-character-gap-hint">
+              <div class="range-limits" aria-hidden="true"><span>紧凑</span><span>宽松</span></div>
+              <p id="remote-character-gap-hint">仅在显示双方时生效。</p>
+            </div>
+            <label class="switch-row">显示伙伴状态<input type="checkbox" id="remote-badge" checked></label>
+            <label class="switch-row">免打扰<input type="checkbox" id="remote-dnd"></label>
+            <p id="remote-status" role="status">未连接</p>
+            <p id="remote-save-feedback" role="status" hidden></p>
+          </section>
           <section aria-labelledby="rest-reminder-title">
             <h2 id="rest-reminder-title">休息提醒</h2>
             <label class="switch-row">开启休息提醒<input type="checkbox" id="rest-reminder-enabled"></label>

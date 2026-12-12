@@ -7,7 +7,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v0.2.0-f28ba6?style=flat-square" alt="Version v0.2.0" />
+    <img src="https://img.shields.io/badge/Version-v1.0.0-f28ba6?style=flat-square" alt="Version v1.0.0" />
     <img src="https://img.shields.io/badge/Tauri-v2%20%2B%20Rust-c98660?style=flat-square&logo=tauri&logoColor=fff" alt="Tauri v2 + Rust" />
     <img src="https://img.shields.io/badge/Frontend-TypeScript%20%2B%20Canvas%202D-583a2e?style=flat-square&logo=typescript&logoColor=fff" alt="TypeScript + Canvas 2D" />
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11%20%7C%20Ubuntu%20Xorg%20%7C%20Web%20%E9%A2%84%E8%A7%88-818cf8?style=flat-square" alt="Platform macOS, Windows, Ubuntu Xorg & Web" />
@@ -123,7 +123,7 @@
 - 键盘可选 **87 / 98 / 104 / 108 键**布局，键鼠可反向摆放。桌宠支持透明度调节、开机自启动和单实例运行。鼠标穿透会记住开关状态，指针经过桌宠时会降低桌宠透明度。
 - **macOS** 支持全局键鼠同步、菜单栏和程序坞操作、在全屏应用上方显示，并配置了通用 DMG 构建。**Ubuntu** 新增 X11 全局键鼠输入、托盘和 `.deb` 打包。[Ubuntu 安装说明](#ubuntu)
 - **Windows 游戏模式**支持以管理员身份重启和通过任务计划程序自启动。Windows 后台键鼠响应及窗口置顶更稳定，桌宠窗口会从任务栏隐藏。
-- **Windows、macOS 和 Linux** 均支持应用内手动检查更新和启动时自动检查。检查与下载优先使用 GitCode，失败后回退 GitHub。
+- **Windows、macOS 和 Linux** 的正式安装包均支持应用内手动检查更新和启动时自动检查。更新清单和安装包由 [GitHub Releases](https://github.com/lin52025iq/YIERBUBU/releases) 提供。
 - 摸鱼、捏脸、补妆、吹口哨和伸懒腰等改用 **Canvas 2D 矢量绘制**。Windows 和 macOS 按需创建桌宠菜单窗口，Windows 会暂停隐藏窗口的 WebView2。
 
 ---
@@ -262,6 +262,17 @@
     </td>
   </tr>
 </table>
+
+### 远程陪伴
+
+在「设置 → 远程陪伴」开启功能，填写中继服务器地址。一方生成配对码并分享给伙伴，双方使用同一个地址和配对码，再点击「保存联机设置」。未开启时可以直接使用原有桌宠功能。伙伴离线时，本地桌宠仍可操作。
+
+- 「联机时显示」可以选择显示双方、只显示自己或只显示对方，选择后立即应用。显示双方时，可以用「角色间距」把两只桌宠拉近或拉远。只显示对方时，右键伙伴也能打开设置。键鼠方向和键盘布局会应用到当前设备上的两个角色。
+- 拖动伙伴的头顶或脸颊可以隔空揉头、捏脸。伙伴会实时看到拖动的方向和幅度，松手后角色回弹。右键伙伴可以投喂、邀请伸懒腰或切换免打扰。
+- 双击伙伴可以发送最多 20 个字的短句。免打扰会静默新的远程动作与短句，同时保留状态同步。
+- 联机只发送粗略活动状态、主动互动与短句。手势只同步桌宠画布内的相对位移，不发送屏幕坐标。配对码保存在本机配置中，只分享给想配对的人。
+
+自建中继使用 Node.js 24。在仓库根目录安装依赖后执行 `npm run relay`，默认地址为 `ws://127.0.0.1:8787/ws`，仅用于本机联调。跨设备使用时，在中继前配置支持 WebSocket Upgrade 的 HTTPS 反向代理，双方填写代理提供的 `wss://…/ws` 地址。反代与中继位于同一台机器时可保持默认绑定地址。需要按真实客户端地址限流时，仅在中继只能通过可信反代访问、且反代覆盖 `X-Real-IP` 的情况下设置 `TRUST_PROXY=1`。
 
 ### 版本与更新
 

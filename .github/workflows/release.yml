@@ -5,14 +5,13 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Optional tag label for artifact naming (e.g. v0.1.0)'
-        type: string
-        default: ''
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-windows:
@@ -20,11 +19,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Setup Rust stable
@@ -41,13 +42,18 @@ jobs:
       - name: Build Windows NSIS installer
         shell: pwsh
         env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          SIGNED_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            npm run tauri:build -- --config src-tauri/tauri.updater.conf.json
+          if ($env:SIGNED_RELEASE -eq "true") {
+            node scripts/configure-release.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            npm run tauri:build -- --config "$env:RUNNER_TEMP/yierbubu-updater.json" -- --locked
           } else {
-            npm run tauri:build
+            Remove-Item -Path Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+            npm run tauri:build -- -- --locked
           }
 
       - name: Collect installer and checksum
@@ -80,11 +86,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Setup Rust stable and Apple targets
@@ -104,13 +112,18 @@ jobs:
       - name: Build universal app bundle
         shell: bash
         env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          SIGNED_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-            npm run tauri:build -- --target universal-apple-darwin --bundles app --config src-tauri/tauri.updater.conf.json
+          set -euo pipefail
+          if [[ "$SIGNED_RELEASE" == true ]]; then
+            node scripts/configure-release.mjs
+            npm run tauri:build -- --target universal-apple-darwin --bundles app --config "$RUNNER_TEMP/yierbubu-updater.json" -- --locked
           else
-            npm run tauri:build -- --target universal-apple-darwin --bundles app
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            npm run tauri:build -- --target universal-apple-darwin --bundles app -- --locked
           fi
 
       - name: Verify universal binary
@@ -168,28 +181,51 @@ jobs:
           name: yierbubu-macos-universal-dmg
           path: release-assets/*
 
+  build-linux:
+    uses: ./.github/workflows/linux.yml
+    with:
+      signed_release: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
   publish:
     name: Publish GitHub Release
-    needs:
-      - build-windows
-      - build-macos
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos, build-linux]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download all installer artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v4
         with:
           path: release-assets
+          pattern: yierbubu-*
 
-      - name: Flatten and list release assets
+      - name: Generate update manifest
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p final-assets
-          find release-assets -type f -exec cp {} final-assets/ \;
-          find final-assets -type f -print
+          mkdir final-assets
+          node scripts/generate-updater-manifests.mjs --dir release-assets \
+            --out final-assets --tag "$GITHUB_REF_NAME" --github-repo "$GITHUB_REPOSITORY"
+          find release-assets -type f -exec cp -t final-assets -- {} +
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: final-assets/*
+      - name: Publish the completed release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 附件齐全后才公开更新清单，客户端不会读到发布到一半的资产。
+          gh release create "$GITHUB_REF_NAME" final-assets/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
